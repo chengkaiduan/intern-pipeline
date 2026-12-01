@@ -90,9 +90,11 @@ def render_prompt(template: str, pick: dict, cfg: dict) -> str:
     job_dir_s = str(job_dir.relative_to(ROOT)) if str(job_dir).startswith(str(ROOT)) else str(job_dir)
     resume_dir_s = str(Path(cfg["resume_dir"]).relative_to(ROOT)) if cfg["resume_dir"].startswith(str(ROOT)) else cfg["resume_dir"]
     cover_note = ""
-    if cfg.get("cover_letters", True) and mentions_cover_letter(read_jd(pick, cfg)):
+    if cfg.get("force_cover") or (cfg.get("cover_letters", True) and mentions_cover_letter(read_jd(pick, cfg))):
         cover_note = COVER_NOTE.format(job_dir=job_dir_s, resume_dir=resume_dir_s,
                                        cover_name=cover_name(cfg["pdf_prefix"], pick.get("company", "")))
+        if cfg.get("force_cover"):
+            cover_note += "\nThe candidate asked for a cover letter for this job whatever the posting says: write it, do not skip.\n"
     return (template.replace("{{SLUG}}", pick["slug"])
             .replace("{{JOB_DIR}}", job_dir_s)
             .replace("{{RESUME_DIR}}", resume_dir_s)
@@ -212,9 +214,11 @@ def main(argv=None):
     ap.add_argument("--model", default=None)
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--log-dir", default=None)
+    ap.add_argument("--force-cover", action="store_true", help="write a cover letter for every pick")
     args = ap.parse_args(argv)
 
     cfg = settings()
+    cfg["force_cover"] = args.force_cover
     picks_path = Path(args.picks)
     data = json.loads(picks_path.read_text())
     log_dir = Path(args.log_dir or picks_path.parent)
