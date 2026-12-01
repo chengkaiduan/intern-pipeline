@@ -37,6 +37,49 @@ def pdf_name(prefix: str, company: str, title: str) -> str:
     return f"{prefix}{body}.pdf"
 
 
+COVER_MENTION = re.compile(r"cover[\s-]*letter", re.I)
+COVER_NOTE = """
+## Cover letter
+
+The posting text mentions a cover letter. Read that part of `jd.txt` and decide:
+
+- It asks for, requires, or accepts one (including "optional"): write it, after the resume is final.
+- It says none is needed, or the phrase only shows up in unrelated text (a blog link, site
+  navigation): skip it and report `"cover_letter": null`.
+
+Writing it:
+
+1. Only facts from `masterdoc.yaml`, the same honesty rule as the resume. Skip anything marked
+   disputed, rejected, or `never_write`. Entries with `priority: lead` are the ones to build on.
+2. Plain first-person voice, 250 to 350 words, three or four body paragraphs: why this role, the
+   two or three pieces of work that prove the fit (with numbers), then anything the posting asks
+   the letter to state (role choice, location, dates, interests). No filler praise of the company.
+3. Save `{job_dir}/cover_letter.json` in the shape documented at the top of
+   `{resume_dir}/render_cover.py`. Leave out `name` and `contact`; they come from `resume.json`.
+4. Render: `cd {resume_dir} && python3 render_cover.py <job dir> --out {cover_name}`. It must be
+   one page; cut words if it fails.
+5. Add a "Cover letter" section to `report.md`: what the posting asked for and any claim to check.
+"""
+
+
+def mentions_cover_letter(jd_text: str) -> bool:
+    return COVER_MENTION.search(jd_text or "") is not None
+
+
+def cover_name(prefix: str, company: str) -> str:
+    """<prefix>_<Company>_Cover_Letter.pdf, same cleaning and 80-char cap as pdf_name."""
+    tail = "_Cover_Letter.pdf"
+    stem = pdf_name(prefix, company, "").removesuffix(".pdf")
+    return stem[: 80 - len(tail)].rstrip("_") + tail
+
+
+def read_jd(pick: dict, cfg: dict) -> str:
+    for path in (Path(cfg["jobs_root"]) / pick["slug"] / "jd.txt", Path(pick.get("jd_path") or "/nonexistent")):
+        if path.exists():
+            return path.read_text(errors="replace")
+    return ""
+
+
 def render_prompt(template: str, pick: dict, cfg: dict) -> str:
     jd_note = ""
     if pick.get("jd_status") != "ok":
@@ -44,9 +87,16 @@ def render_prompt(template: str, pick: dict, cfg: dict) -> str:
                    "Playwright), save the description verbatim to jd.txt, then continue. If the page is "
                    "unreachable, write a resume for the role title and company as best you can and say so in report.md.")
     job_dir = Path(cfg["jobs_root"]) / pick["slug"]
+    job_dir_s = str(job_dir.relative_to(ROOT)) if str(job_dir).startswith(str(ROOT)) else str(job_dir)
+    resume_dir_s = str(Path(cfg["resume_dir"]).relative_to(ROOT)) if cfg["resume_dir"].startswith(str(ROOT)) else cfg["resume_dir"]
+    cover_note = ""
+    if cfg.get("cover_letters", True) and mentions_cover_letter(read_jd(pick, cfg)):
+        cover_note = COVER_NOTE.format(job_dir=job_dir_s, resume_dir=resume_dir_s,
+                                       cover_name=cover_name(cfg["pdf_prefix"], pick.get("company", "")))
     return (template.replace("{{SLUG}}", pick["slug"])
-            .replace("{{JOB_DIR}}", str(job_dir.relative_to(ROOT)) if str(job_dir).startswith(str(ROOT)) else str(job_dir))
-            .replace("{{RESUME_DIR}}", str(Path(cfg["resume_dir"]).relative_to(ROOT)) if cfg["resume_dir"].startswith(str(ROOT)) else cfg["resume_dir"])
+            .replace("{{JOB_DIR}}", job_dir_s)
+            .replace("{{RESUME_DIR}}", resume_dir_s)
+            .replace("{{COVER_NOTE}}", cover_note)
             .replace("{{COMPANY}}", pick.get("company", ""))
             .replace("{{TITLE}}", pick.get("title", ""))
             .replace("{{LOCATIONS}}", ", ".join(pick.get("locations") or []))
@@ -127,8 +177,10 @@ def run_with_deadline(cmd: list[str], stdin_text: str, seconds: int, cwd=None):
 
 
 def run_once(pick: dict, template: str, model: str | None, log_dir: Path, cfg: dict) -> dict:
+    job_dir = stage_job_dir(pick, cfg["jobs_root"])  # before the prompt: the cover-letter check reads jd.txt
     prompt = render_prompt(template, pick, cfg)
-    pdf = stage_job_dir(pick, cfg["jobs_root"]) / pdf_name(cfg["pdf_prefix"], pick["company"], pick["title"])
+    pdf = job_dir / pdf_name(cfg["pdf_prefix"], pick["company"], pick["title"])
+    cover = job_dir / cover_name(cfg["pdf_prefix"], pick["company"])
     cmd = [CLAUDE, "-p", "--dangerously-skip-permissions", "--output-format", "text"]
     if model:
         cmd += ["--model", model]
@@ -137,6 +189,9 @@ def run_once(pick: dict, template: str, model: str | None, log_dir: Path, cfg: d
     (log_dir / f"tailor-{pick['slug']}.log").write_text(f"$ {' '.join(cmd)}\n--- prompt ---\n{prompt}\n--- stdout ---\n{out}\n--- stderr ---\n{err}\n")
     result = classify_run(rc, out, pdf.exists(), err)
     result["pdf"] = str(pdf) if pdf.exists() else None
+    result["cover_pdf"] = str(cover) if cover.exists() else None
+    if "## Cover letter" in prompt and not cover.exists():
+        print(f"  {pick['slug']}: JD mentions a cover letter, none was written (see report.md)", file=sys.stderr)
     result["tailor_seconds"] = int(time.time() - t0)
     return result
 
@@ -185,7 +240,7 @@ def main(argv=None):
             return 4
         ok += pick["tailor_status"] == "ok"
         failed += pick["tailor_status"] != "ok"
-        print(f"  {pick['tailor_status']} score={pick.get('score')} {pick.get('tailor_seconds')}s", file=sys.stderr)
+        print(f"  {pick['tailor_status']} score={pick.get('score')} cover={'yes' if pick.get('cover_pdf') else 'no'} {pick.get('tailor_seconds')}s", file=sys.stderr)
         picks_path.write_text(json.dumps(data, indent=1))
     print(json.dumps({"tailor_ok": ok, "tailor_failed": failed}), file=sys.stderr)
     return 0

@@ -87,3 +87,29 @@ def test_run_with_deadline_passes_stdin_and_output():
     rc, out, err = tailor.run_with_deadline(["cat"], "hello", 5)
     assert rc == 0 and out == "hello"
 
+
+
+def test_cover_name():
+    assert tailor.cover_name("Alex_Rivera", "Fox News Media") == "Alex_Rivera_Fox_News_Media_Cover_Letter.pdf"
+    n = tailor.cover_name("Alex_Rivera", "A" * 90)
+    assert n.endswith("_Cover_Letter.pdf") and len(n) <= 80
+
+
+def test_mentions_cover_letter():
+    assert tailor.mentions_cover_letter("Submit a Cover Letter (PDF preferred)")
+    assert tailor.mentions_cover_letter("attach resume and cover-letter")
+    assert not tailor.mentions_cover_letter("We cover relocation. Offer letter follows.")
+    assert not tailor.mentions_cover_letter("")
+
+
+def test_render_prompt_adds_cover_note_only_when_jd_mentions_it(tmp_path):
+    cfg = {"pdf_prefix": "Alex_Rivera", "resume_dir": str(tmp_path / "resume"), "jobs_root": str(tmp_path / "jobs")}
+    pick = {"slug": "acme-1", "company": "Acme", "title": "SWE Intern", "jd_status": "ok"}
+    job = tmp_path / "jobs" / "acme-1"
+    job.mkdir(parents=True)
+    (job / "jd.txt").write_text("Build things. Python required.")
+    assert tailor.render_prompt("{{COVER_NOTE}}", pick, cfg) == ""
+    (job / "jd.txt").write_text("Please submit a resume and cover letter.")
+    note = tailor.render_prompt("{{COVER_NOTE}}", pick, cfg)
+    assert "Alex_Rivera_Acme_Cover_Letter.pdf" in note and "render_cover.py" in note and "{" + "job_dir" not in note
+    assert tailor.render_prompt("{{COVER_NOTE}}", pick, dict(cfg, cover_letters=False)) == ""

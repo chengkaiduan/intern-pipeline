@@ -44,6 +44,8 @@ def _pick_row(x: dict) -> str:
         resume = f"<code>{_e(x['pdf'])}</code>"
     else:
         resume = "—"
+    if x.get("cover_pdf"):
+        resume += f"<br><span style='font-size:12px'>+ cover letter: <code>{_e(Path(x['cover_pdf']).name)}</code></span>"
     return (
         "<tr>"
         f"<td><b>{_e(x.get('company'))}</b><br><span style='color:#555'>{_e(loc)}</span></td>"
@@ -110,6 +112,8 @@ def build_text(p: dict) -> str:
         lines.append(f"  apply: {x.get('url')}")
         if x.get("drive_url"):
             lines.append(f"  resume: {x['drive_url']}")
+        if x.get("cover_pdf"):
+            lines.append(f"  cover letter: {Path(x['cover_pdf']).name}")
         if x.get("tailor_status") != "ok":
             lines.append(f"  resume failed: {x.get('tailor_error')}")
     if p.get("close_cuts"):

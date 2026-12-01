@@ -27,6 +27,8 @@ def job_row(p: dict, run_date: str) -> list[str]:
         notes.append("JD not fetched")
     if p.get("gaps"):
         notes.append("gaps: " + ", ".join(p["gaps"][:6]))
+    if p.get("cover_pdf"):
+        notes.append("cover letter: " + Path(p["cover_pdf"]).name)
     if p.get("review_count") is not None:
         notes.append(f"review {p['review_count']} flagged bullets")
     if p.get("rank_reason"):

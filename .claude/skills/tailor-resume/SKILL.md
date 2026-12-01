@@ -49,6 +49,10 @@ Guidance, not law:
 - **Recent and relevant beats impressive and stale.** College-era work is the core. Entries tagged
   `hs` (high school) only appear when a posting rewards them — investing club for a finance role,
   robotics for hardware — or when the college material genuinely cannot fill a page.
+- **Follow `priority:` on masterdoc entries.** `lead` goes first in its section, with the most
+  bullets, on every resume it is relevant to. `minor` gets one or two bullets at most, below
+  everything else, and only when the posting rewards that kind of work. Facts or bullets marked
+  disputed or `rejected: true` are never used.
 - **Names are exact.** Follow any `resume_name`, `never_write`, or `org_note` in the masterdoc.
   Those are decisions the candidate already made; do not re-open them.
 - **Section order follows the job.** Engineering posting: Education, Experience, Projects, Skills.

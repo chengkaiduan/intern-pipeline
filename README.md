@@ -29,6 +29,9 @@ SimplifyJobs feed ──▶ scan.py ──▶ fetch_jd.py ──▶ rank.py ─�
   The skill reads `resume/masterdoc.yaml`, writes `resume.json`, renders a one-page PDF with headless
   Chrome, scores it with `resume/ats_scan.py`, iterates two or three times, and writes `report.md`
   labelling every bullet `direct` / `reframed` / `inferred` / `stretch` so you know what to prune.
+  When the posting text mentions a cover letter and actually wants one, the same session writes a
+  one-page letter (`resume/render_cover.py`) next to the resume. `cover_letters: false` in
+  `config.yaml` turns that off.
 - **sheet.py** appends rows to a Google Sheet (Status dropdown: New / Applied / Skip). Optional.
 - **collect_pdfs.py** copies the night's PDFs to `~/Desktop/Internship Resumes/<date>/`.
 - **email_build.py** renders the digest deterministically; a short `claude -p` call sends it through

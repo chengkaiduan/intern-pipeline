@@ -19,9 +19,10 @@ Follow the skill's sequence with these overrides:
 4. After the final render and scan, copy the PDF to
    `{{JOB_DIR}}/{{PDF_NAME}}` (keep `resume.pdf` too).
 5. Two or three scoring passes at most. Stop when nothing honest is left to gain.
+{{COVER_NOTE}}
 6. Finish by printing, as the very last line of your output, one JSON object on a single line:
 
-{"score": <final ATS score number>, "required": "<matched>/<total required>", "preferred": "<matched>/<total preferred>", "grad": "<May 2028 or May 2029>", "gaps": ["<required keyword no fact supports>", ...], "review_count": <number of inferred+stretch bullets>, "pdf": "{{JOB_DIR}}/{{PDF_NAME}}"}
+{"score": <final ATS score number>, "required": "<matched>/<total required>", "preferred": "<matched>/<total preferred>", "grad": "<May 2028 or May 2029>", "gaps": ["<required keyword no fact supports>", ...], "review_count": <number of inferred+stretch bullets>, "pdf": "{{JOB_DIR}}/{{PDF_NAME}}", "cover_letter": <"path to the cover letter PDF" or null>}
 
 If the job turns out to be a bad fit or the JD is unusable, still produce the best honest
 one-page resume you can and say so in `report.md`; never skip the PDF.

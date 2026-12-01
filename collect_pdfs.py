@@ -18,10 +18,11 @@ def collect(picks: dict, dest_root: Path = DEST_ROOT) -> Path:
     day.mkdir(parents=True, exist_ok=True)
     n = 0
     for p in picks.get("picks", []):
-        src = Path(p["pdf"]) if p.get("pdf") else None
-        if src and src.exists():
-            shutil.copy2(src, day / src.name)
-            n += 1
+        for key in ("pdf", "cover_pdf"):
+            src = Path(p[key]) if p.get(key) else None
+            if src and src.exists():
+                shutil.copy2(src, day / src.name)
+                n += 1
     picks["desktop_folder"] = str(day)
     print(json.dumps({"collected": n, "folder": str(day)}), file=sys.stderr)
     return day
