@@ -29,7 +29,7 @@ SimplifyJobs feed ──▶ scan.py ──▶ fetch_jd.py ──▶ rank.py ─�
   The skill reads `resume/masterdoc.yaml`, writes `resume.json`, renders a one-page PDF with headless
   Chrome, scores it with `resume/ats_scan.py`, iterates two or three times, and writes `report.md`
   labelling every bullet `direct` / `reframed` / `inferred` / `stretch` so you know what to prune.
-  When the application form has a cover-letter field (Greenhouse) or the posting text asks for one, the same session writes a
+  When the application form has a cover-letter field (Greenhouse, Lever) or the posting text asks for one, the same session writes a
   one-page letter (`resume/render_cover.py`) next to the resume. `cover_letters: false` in
   `config.yaml` turns that off.
 - **sheet.py** appends rows to a Google Sheet (Status dropdown: New / Applied / Skip). Optional.

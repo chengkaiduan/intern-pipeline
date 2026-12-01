@@ -210,6 +210,52 @@ def greenhouse_cover_field(url: str) -> str | None:
     return None
 
 
+FORM_CONTROLS_JS = """() => [...document.querySelectorAll('input[type=file], textarea, input[type=text]')].map(e => {
+  const box = e.closest('li, .application-question, .application-field, label, fieldset') || e.parentElement;
+  return {type: e.type, name: e.name || e.id || '', required: e.required,
+          label: ((box && box.innerText) || e.getAttribute('aria-label') || '').trim().slice(0, 160)};
+})"""
+
+
+def cover_level_from_controls(controls: list[dict]) -> str | None:
+    """Pick the cover-letter control out of a rendered form: 'required' / 'optional' / None."""
+    for c in controls:
+        if re.search(r"cover[\s_-]*letter", f"{c.get('name', '')} {c.get('label', '')}", re.I):
+            return "required" if c.get("required") or "✱" in c.get("label", "") else "optional"
+    return None
+
+
+def lever_cover_field(co: str, job_id: str) -> str | None:
+    """Lever has no form API; render the apply page and read its controls."""
+    from playwright.sync_api import sync_playwright  # imported lazily; slow
+    url = f"https://jobs.lever.co/{co}/{job_id}/apply"
+    try:
+        with sync_playwright() as p:
+            b = p.chromium.launch(headless=True)
+            try:
+                pg = b.new_context(user_agent=UA, locale="en-US").new_page()
+                pg.goto(url, wait_until="domcontentloaded", timeout=30_000)
+                pg.wait_for_selector("input[type=file]", state="attached", timeout=15_000)
+                controls = pg.evaluate(FORM_CONTROLS_JS)
+            finally:
+                b.close()
+    except Exception as e:
+        raise FetchError(f"lever form {url}: {str(e)[:150]}") from e
+    return cover_level_from_controls(controls)
+
+
+def cover_field(url: str) -> str | None:
+    """'required' / 'optional' when the application form itself has a cover-letter field, None when
+    it has none or the site's form cannot be read (only Greenhouse and Lever can).
+    Raises FetchError when a readable form fails to load."""
+    kind, info = detect(url)
+    if kind == "greenhouse":
+        return greenhouse_cover_field(url)
+    if kind == "lever":
+        return lever_cover_field(info["co"], info["id"])
+    return None
+
+
 def fetch_api(kind: str, info: dict) -> str:
     if kind == "greenhouse":
         boards = []

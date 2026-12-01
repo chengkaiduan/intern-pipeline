@@ -112,3 +112,16 @@ def test_html_to_text_lists_and_entities():
     t = fj.html_to_text("<p>Hi&nbsp;there &amp; you</p><ul><li>One</li><li>Two</li></ul>")
     assert "Hi there & you" in t
     assert "- One" in t and "- Two" in t
+
+
+def test_cover_level_from_controls():
+    resume = {"type": "file", "name": "resume", "required": True, "label": "Attach Resume/CV ✱"}
+    assert fj.cover_level_from_controls([resume]) is None
+    assert fj.cover_level_from_controls([resume, {"type": "file", "name": "coverLetter", "required": False, "label": ""}]) == "optional"
+    assert fj.cover_level_from_controls([{"type": "textarea", "name": "cards[x]", "required": False, "label": "Cover Letter ✱"}]) == "required"
+    assert fj.cover_level_from_controls([{"type": "text", "name": "q1", "required": True, "label": "Paste your cover letter"}]) == "required"
+
+
+def test_cover_field_ignores_unreadable_sites():
+    assert fj.cover_field("https://jobs.smartrecruiters.com/Acme/123") is None
+    assert fj.cover_field("") is None

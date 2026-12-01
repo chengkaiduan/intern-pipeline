@@ -70,11 +70,11 @@ COVER_FROM_FORM = ("The application form has a cover-letter upload field ({level
 
 def cover_reason(pick: dict, cfg: dict) -> str | None:
     """Why this pick gets a cover letter (text for the prompt), or None. Checks the application
-    form first (Greenhouse exposes it), then the posting text."""
+    form first (Greenhouse and Lever are readable), then the posting text."""
     if not cfg.get("cover_letters", True):
         return None
     try:
-        level = fetch_jd.greenhouse_cover_field(pick.get("url") or "")
+        level = fetch_jd.cover_field(pick.get("url") or "")
     except fetch_jd.FetchError as e:
         print(f"  {pick['slug']}: could not read application form, falling back to JD text ({e})", file=sys.stderr)
         level = None
