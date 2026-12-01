@@ -193,6 +193,23 @@ def _greenhouse_board_from_page(page_url: str) -> str | None:
     return None
 
 
+def greenhouse_cover_field(url: str) -> str | None:
+    """'required' / 'optional' when the Greenhouse application form has a cover-letter field, else None.
+    The form is separate from the description, so a posting can want a letter without the JD saying so.
+    Raises FetchError when the form cannot be read."""
+    kind, info = detect(url)
+    if kind != "greenhouse" or not info.get("board"):
+        return None
+    try:
+        j = _get_json(f"https://boards-api.greenhouse.io/v1/boards/{info['board']}/jobs/{info['id']}?questions=true")
+    except Exception as e:
+        raise FetchError(f"greenhouse form for {url}: {e}") from e
+    for q in j.get("questions") or []:
+        if any(f.get("name") == "cover_letter" for f in q.get("fields") or []):
+            return "required" if q.get("required") else "optional"
+    return None
+
+
 def fetch_api(kind: str, info: dict) -> str:
     if kind == "greenhouse":
         boards = []

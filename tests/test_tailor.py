@@ -113,3 +113,21 @@ def test_render_prompt_adds_cover_note_only_when_jd_mentions_it(tmp_path):
     note = tailor.render_prompt("{{COVER_NOTE}}", pick, cfg)
     assert "Alex_Rivera_Acme_Cover_Letter.pdf" in note and "render_cover.py" in note and "{" + "job_dir" not in note
     assert tailor.render_prompt("{{COVER_NOTE}}", pick, dict(cfg, cover_letters=False)) == ""
+
+
+def test_cover_reason_uses_greenhouse_form(monkeypatch, tmp_path):
+    cfg = {"pdf_prefix": "Alex_Rivera", "resume_dir": str(tmp_path / "resume"), "jobs_root": str(tmp_path / "jobs")}
+    pick = {"slug": "acme-1", "company": "Acme", "title": "SWE Intern", "jd_status": "ok",
+            "url": "https://job-boards.greenhouse.io/acme/jobs/123"}
+    form = {"questions": [{"label": "Resume/CV", "required": True, "fields": [{"name": "resume"}]},
+                          {"label": "Cover Letter", "required": False, "fields": [{"name": "cover_letter"}]}]}
+    monkeypatch.setattr(tailor.fetch_jd, "_get_json", lambda url: form)
+    assert "upload field (optional)" in tailor.cover_reason(pick, cfg)
+    assert "Alex_Rivera_Acme_Cover_Letter.pdf" in tailor.render_prompt("{{COVER_NOTE}}", pick, cfg)
+    form["questions"].pop()
+    assert tailor.cover_reason(pick, cfg) is None
+
+    def boom(url):
+        raise OSError("network down")
+    monkeypatch.setattr(tailor.fetch_jd, "_get_json", boom)
+    assert tailor.cover_reason(pick, cfg) is None  # falls back to JD text, which is absent here
