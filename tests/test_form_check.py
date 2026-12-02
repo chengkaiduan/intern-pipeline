@@ -26,3 +26,21 @@ def test_account_not_configured_means_skip():
 def test_other_sites_are_not_touched():
     cfg = {"application_account": {"email": "a@b.edu", "keychain_service": "nope"}}
     assert fc.account_cover_field("https://jobs.lever.co/acme/123", cfg) is None
+
+
+def test_is_workday_rejects_lookalike_hosts():
+    assert fc.is_workday("https://acme.wd1.myworkdayjobs.com/Ext/job/x")
+    for bad in ("http://acme.wd1.myworkdayjobs.com/Ext/job/x",
+                "https://evil.com#.wd1.myworkdayjobs.com/x",
+                "https://evil.com/?x=.wd1.myworkdayjobs.com",
+                "https://acme.wd1.myworkdayjobs.com@evil.com/x",
+                "https://user@acme.wd1.myworkdayjobs.com/x",
+                "https://acme.wd1.myworkdayjobs.com.evil.com/x",
+                "https://evilmyworkdayjobs.com/x", "https://acme.wd1.myworkdayjobs.com:8443/x", ""):
+        assert not fc.is_workday(bad), bad
+
+
+def test_workday_apply_url_refuses_other_hosts():
+    import pytest
+    with pytest.raises(fc.FetchError):
+        fc.workday_apply_url("https://evil.com#.wd1.myworkdayjobs.com/x")

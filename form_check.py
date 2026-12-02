@@ -21,6 +21,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from urllib.parse import urlsplit
+
 import yaml
 
 from fetch_jd import UA, FetchError
@@ -55,8 +57,32 @@ def cover_level_from_text(text: str) -> str | None:
     return "optional" if COVER.search(text or "") else None
 
 
+WORKDAY_HOST = re.compile(r"^[a-z0-9-]+\.wd\d+\.myworkdayjobs\.com$")
+
+
+def is_workday(url: str) -> bool:
+    """True only for https://<tenant>.wdN.myworkdayjobs.com/... The account password is typed into
+    this page, so the host is parsed properly, never matched by substring."""
+    try:
+        parts = urlsplit(url or "")
+    except ValueError:
+        return False
+    return parts.scheme == "https" and bool(WORKDAY_HOST.match(parts.hostname or "")) \
+        and parts.username is None and parts.port in (None, 443)
+
+
 def workday_apply_url(url: str) -> str:
-    return url.split("?")[0].rstrip("/").removesuffix("/apply") + "/apply/applyManually"
+    """Rebuilt from parsed parts: query and fragment dropped."""
+    if not is_workday(url):
+        raise FetchError("not a Workday posting URL")
+    parts = urlsplit(url)
+    path = parts.path.rstrip("/").removesuffix("/apply")
+    return f"https://{parts.hostname}{path}/apply/applyManually"
+
+
+def _require_workday(pg) -> None:
+    if not is_workday(pg.url):
+        raise FetchError(f"page left Workday before sign-in ({urlsplit(pg.url).hostname}); credentials not entered")
 
 
 def _current_step(pg) -> str:
@@ -95,6 +121,7 @@ def _pick_dropdown(pg, button_id: str, want: re.Pattern | None) -> None:
 
 def _workday_auth(pg, acct: dict) -> None:
     """Sign in; when the account does not exist yet, create it."""
+    _require_workday(pg)
     pg.locator("[data-automation-id=signInLink]").first.click()
     pg.wait_for_timeout(1500)
     pg.fill("input[data-automation-id=email]", acct["email"])
@@ -107,6 +134,7 @@ def _workday_auth(pg, acct: dict) -> None:
         pass  # no such account (or wrong password): try creating it
     pg.locator("[data-automation-id=createAccountLink]").first.click()
     pg.wait_for_timeout(1500)
+    _require_workday(pg)
     pg.fill("input[data-automation-id=email]", acct["email"])
     pg.fill("input[data-automation-id=password]", acct["password"])
     pg.fill("input[data-automation-id=verifyPassword]", acct["password"])
@@ -173,6 +201,7 @@ def workday_cover_field(url: str, acct: dict) -> str | None:
                 for _ in range(2):
                     if "My Information" not in _current_step(pg):
                         break
+                    _require_workday(pg)
                     _fill_my_information(pg, acct)
                     pg.locator("[data-automation-id=pageFooterNextButton]").click()
                     pg.wait_for_timeout(5000)
@@ -193,10 +222,9 @@ def workday_cover_field(url: str, acct: dict) -> str | None:
 def account_cover_field(url: str, cfg: dict | None = None) -> str | None:
     """Cover-letter check for sites whose form needs a candidate account. None when the site is
     not one of those, or no application account is configured."""
-    host = re.sub(r"^https?://([^/]+).*", r"\1", url or "")
-    if not host.endswith("myworkdayjobs.com"):
+    if not is_workday(url):
         return None
-    acct = account(cfg or settings())
+    acct = account(settings() if cfg is None else cfg)
     if not acct:
         return None
     return workday_cover_field(url, acct)
