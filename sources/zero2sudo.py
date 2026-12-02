@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Instagram stories as a job source (default account: zero2sudo).
 
-Stories expire after 24h and highlights persist; both are read through Instagram's web API using
-your own logged-in session cookies (secrets/instagram_cookies.json, see setup/instagram.md).
+Stories expire after 24h. They are read by loading the account's stories page in headless Chromium
+with your own logged-in session cookies (secrets/instagram_cookies.json, see setup/instagram.md).
 Link stickers give posting URLs directly. Image-only stories are downloaded and, unless
 --no-model is passed, read by one `claude -p` call that extracts company / role / URL.
 
@@ -27,7 +27,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from settings import settings  # noqa: E402
 
-APP_ID = "936619743392459"
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_6) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/129.0.0.0 Safari/537.36")
 COOKIE_FILE = ROOT / "secrets" / "instagram_cookies.json"
@@ -58,6 +57,8 @@ def load_cookies(path: Path = COOKIE_FILE) -> dict:
         c = {ck.name: ck.value for ck in jar if ck.name in ("sessionid", "csrftoken", "ds_user_id", "mid", "ig_did")}
         if c.get("sessionid"):
             path.parent.mkdir(exist_ok=True)
+            path.touch(mode=0o600)
+            path.chmod(0o600)
             path.write_text(json.dumps(c))
             return c
     except Exception as e:  # noqa: BLE001
@@ -65,27 +66,63 @@ def load_cookies(path: Path = COOKIE_FILE) -> dict:
     raise IGError("no instagram cookies (secrets/instagram_cookies.json missing)")
 
 
-def api(path: str, cookies: dict) -> dict:
-    url = "https://www.instagram.com" + path
-    hdr = {
-        "User-Agent": UA, "x-ig-app-id": APP_ID, "x-requested-with": "XMLHttpRequest",
-        "x-csrftoken": cookies.get("csrftoken", ""), "Referer": "https://www.instagram.com/",
-        "Cookie": "; ".join(f"{k}={v}" for k, v in cookies.items()),
-    }
-    req = urllib.request.Request(url, headers=hdr)
-    with urllib.request.urlopen(req, timeout=40, context=_ctx()) as r:
-        data = json.loads(r.read().decode("utf-8", "ignore"))
-    if data.get("status") not in (None, "ok"):
-        raise IGError(f"api {path}: {str(data)[:200]}")
-    return data
+USERNAME = re.compile(r"[A-Za-z0-9._]{1,30}")
+INLINE_JSON = re.compile(r'<script type="application/json"[^>]*>(.*?)</script>', re.S)
 
 
-def user_id(username: str, cookies: dict) -> str:
-    d = api(f"/api/v1/users/web_profile_info/?username={username}", cookies)
-    uid = (d.get("data") or {}).get("user", {}).get("id")
-    if not uid:
-        raise IGError(f"could not resolve user id for {username} (logged out?)")
-    return uid
+def reel_items(obj) -> list[dict]:
+    """Every story item (has taken_at plus an image or link stickers) anywhere inside a JSON blob."""
+    out, stack = [], [obj]
+    while stack:
+        o = stack.pop()
+        if isinstance(o, dict):
+            if "taken_at" in o and ("image_versions2" in o or "story_link_stickers" in o):
+                out.append(o)
+            stack.extend(o.values())
+        elif isinstance(o, list):
+            stack.extend(o)
+    return out
+
+
+def items_from_html(html: str) -> list[dict]:
+    """The stories page ships the reel inline, under a key naming reels_media; other inline blobs
+    (feed posts, ads) are ignored."""
+    items = []
+    for blob in INLINE_JSON.findall(html):
+        if "reels_media" not in blob:
+            continue
+        try:
+            items += reel_items(json.loads(blob))
+        except ValueError:
+            continue
+    return items
+
+
+def fetch_story_html(username: str, cookies: dict) -> str:
+    """Load instagram.com/stories/<username>/ in headless Chromium with the saved session.
+    Instagram retired the web API endpoints this source used to call; the page itself still carries
+    the story data. The page is only loaded, never clicked, so nothing is marked as viewed."""
+    if not USERNAME.fullmatch(username):
+        raise IGError(f"bad instagram username: {username!r}")
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            ctx = browser.new_context(user_agent=UA, locale="en-US", viewport={"width": 1280, "height": 900})
+            ctx.add_cookies([{"name": k, "value": v, "domain": ".instagram.com", "path": "/", "secure": True}
+                             for k, v in cookies.items()])
+            page = ctx.new_page()
+            page.goto(f"https://www.instagram.com/stories/{username}/", wait_until="domcontentloaded", timeout=40000)
+            page.wait_for_timeout(4000)
+            parts = urllib.parse.urlparse(page.url)
+            if parts.hostname != "www.instagram.com":
+                raise IGError(f"left instagram.com while loading stories ({parts.hostname})")
+            if re.match(r"/(accounts/login|challenge|accounts/suspended)", parts.path):
+                raise IGError(f"instagram session not accepted (landed on {parts.path}); "
+                              "delete secrets/instagram_cookies.json and log in to Instagram in Chrome again")
+            return page.content()
+        finally:
+            browser.close()
 
 
 def unwrap_link(u: str) -> str:
@@ -98,32 +135,23 @@ def unwrap_link(u: str) -> str:
     return u
 
 
-def story_items(uid: str, cookies: dict, include_highlights: bool, since_ts: int) -> list[dict]:
-    items = []
-    d = api(f"/api/v1/feed/reels_media/?reel_ids={uid}", cookies)
-    for reel in (d.get("reels") or {}).values():
-        items += reel.get("items") or []
-    if include_highlights:
-        tray = api(f"/api/v1/highlights/{uid}/highlights_tray/", cookies)
-        ids = [t["id"] for t in tray.get("tray") or [] if str(t.get("id", "")).startswith("highlight:")]
-        for i in range(0, len(ids), 5):
-            d = api("/api/v1/feed/reels_media/?" + "&".join(f"reel_ids={urllib.parse.quote(x)}" for x in ids[i:i + 5]), cookies)
-            for reel in (d.get("reels") or {}).values():
-                items += reel.get("items") or []
+def story_items(raw_items: list[dict], since_ts: int) -> list[dict]:
     seen, out = set(), []
-    for it in items:
+    for it in raw_items:
         pk = str(it.get("pk") or it.get("id"))
         if pk in seen or int(it.get("taken_at", 0)) < since_ts:
             continue
         seen.add(pk)
-        links = [unwrap_link(s["story_link"]["url"]) for s in it.get("story_link_stickers") or [] if s.get("story_link", {}).get("url")]
+        links = [unwrap_link(s["story_link"]["url"]) for s in it.get("story_link_stickers") or [] if (s.get("story_link") or {}).get("url")]
         img = ((it.get("image_versions2") or {}).get("candidates") or [{}])[0].get("url")
         out.append({"pk": pk, "taken_at": int(it.get("taken_at", 0)), "links": links, "image": img,
                     "caption": it.get("accessibility_caption") or ""})
-    return out
+    return sorted(out, key=lambda s: s["taken_at"])
 
 
 def download(url: str, dest: Path) -> Path:
+    if urllib.parse.urlparse(url).scheme != "https":
+        raise IGError(f"refusing non-https image url: {url[:60]}")
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     with urllib.request.urlopen(req, timeout=40, context=_ctx()) as r:
         dest.write_bytes(r.read())
@@ -168,7 +196,10 @@ def to_candidates(stories: list[dict], extracted: list[dict], username: str) -> 
         if not exts:
             exts = [{"company": "", "title": "", "location": "", "term": ""}]
         for j, e in enumerate(exts):
-            url = e.get("url") or (links[j] if j < len(links) else (links[0] if links else story_url))
+            # the link sticker is the real posting URL; a URL read off the image is a fallback
+            url = (links[j] if j < len(links) else "") or e.get("url") or (links[0] if links else story_url)
+            if not re.match(r"https?://", url):
+                url = "https://" + url.lstrip("/")
             company = e.get("company") or urllib.parse.urlparse(url).netloc.replace("www.", "").split(".")[0].title()
             title = e.get("title") or "Internship (see story)"
             slug = re.sub(r"[^a-z0-9]+", "-", f"{company} {title}".lower()).strip("-")[:70] + f"-ig{s['pk'][-6:]}"
@@ -186,7 +217,6 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--username", default=None)
     ap.add_argument("--since-hours", type=float, default=48)
-    ap.add_argument("--no-highlights", action="store_true")
     ap.add_argument("--no-model", action="store_true", help="link stickers only; do not read images")
     ap.add_argument("--work-dir", default="state/ig")
     ap.add_argument("--merge", default=None, help="candidates.json to append into (dedupes by id/url)")
@@ -197,9 +227,8 @@ def main(argv=None):
     username = args.username or cfg.get("instagram_source") or "zero2sudo"
     try:
         cookies = load_cookies()
-        uid = user_id(username, cookies)
         since = int(time.time() - args.since_hours * 3600)
-        stories = story_items(uid, cookies, not args.no_highlights, since)
+        stories = story_items(items_from_html(fetch_story_html(username, cookies)), since)
         work = Path(args.work_dir); work.mkdir(parents=True, exist_ok=True)
         images = []
         for s in stories:

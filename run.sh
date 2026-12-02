@@ -56,6 +56,9 @@ log "scan: $NCAND candidates"
 # 1b. optional extra sources (never fatal)
 if [ -n "$(setting instagram_source)" ]; then
   with_timeout 900 python3 sources/zero2sudo.py --merge "$RUN/candidates.json" --work-dir "$RUN/ig" >>"$LOG" 2>&1 || log "instagram source exited $? (continuing)"
+  if grep -q "source skipped" "$LOG"; then
+    alert "⚠️ intern-pipeline $DATE: Instagram stories were not read ($(grep -m1 'source skipped' "$LOG" | cut -c1-160))."
+  fi
   NCAND=$(python3 -c "import json;print(len(json.load(open('$RUN/candidates.json'))))")
   log "with instagram: $NCAND candidates"
 fi

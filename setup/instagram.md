@@ -15,7 +15,11 @@ logged-in session, so the pipeline uses your own Instagram cookies.
 3. Set `instagram_source: zero2sudo` (or another username) in `profile.yaml`. Leave it empty to
    disable the source.
 
-Each night the source pulls the account's live stories plus highlights from the last 48h, keeps
-link-sticker URLs, and has the model read image-only stories to extract company, role, and any
-visible URL. Results merge into the night's candidates before ranking, tagged `source: instagram:<user>`.
-Sessions expire every few weeks; when the source logs "logged out", refresh the cookie file.
+Each night the source loads the account's stories page in headless Chromium (Instagram retired the
+web API it used before), keeps the live stories from the last 48h with their link-sticker URLs, and
+has the model read image-only stories to extract company, role, and any visible URL. The page is
+only loaded, never clicked, so nothing is marked as viewed. Results merge into the night's
+candidates before ranking, tagged `source: instagram:<user>`.
+
+When the session expires the source logs "source skipped" and the run sends an alert (if
+`alert_webhook_url` is set); delete the cookie file and log in to Instagram in Chrome again.
