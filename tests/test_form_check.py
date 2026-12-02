@@ -44,3 +44,25 @@ def test_workday_apply_url_refuses_other_hosts():
     import pytest
     with pytest.raises(fc.FetchError):
         fc.workday_apply_url("https://evil.com#.wd1.myworkdayjobs.com/x")
+
+
+def test_oracle_urls():
+    u = "https://abcd.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1001/job/11320?utm=x"
+    assert fc.is_oracle(u)
+    assert fc.oracle_apply_url(u) == "https://abcd.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1001/job/11320/apply/email"
+    for bad in ("https://evil.com/hcmUI/CandidateExperience/en/sites/CX/job/1#.fa.us2.oraclecloud.com",
+                "https://abcd.fa.us2.oraclecloud.com.evil.com/hcmUI/CandidateExperience/en/sites/CX/job/1",
+                "http://abcd.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX/job/1",
+                "https://abcd.fa.us2.oraclecloud.com/other/path"):
+        assert not fc.is_oracle(bad), bad
+
+
+def test_result_is_cached_per_posting(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(fc, "account", lambda cfg: {"email": "a@b.edu"})
+    monkeypatch.setattr(fc, "workday_cover_field", lambda url, acct: calls.append(url) or "optional")
+    cfg = {"form_cache": str(tmp_path / "cache.json")}
+    u = "https://acme.wd1.myworkdayjobs.com/Ext/job/SF/Intern_R1"
+    assert fc.account_cover_field(u + "?src=a", cfg) == "optional"
+    assert fc.account_cover_field(u + "?src=b", cfg) == "optional"
+    assert len(calls) == 1

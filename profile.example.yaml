@@ -35,7 +35,7 @@ ranking_rules: |
   - Bay Area or NYC is a plus, not a requirement.
   - Skip roles that require embedded C, Verilog, or 3+ years of experience.
 
-# Optional. Lets the pipeline sign in (or create an account) on Workday career sites and START an
+# Optional. Lets the pipeline sign in (or create an account) on Workday and Oracle career sites and START an
 # application far enough to see whether the form asks for a cover letter. It never submits.
 # application_account:
 #   email: you@example.edu
