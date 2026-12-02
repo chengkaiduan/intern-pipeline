@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 import fetch_jd
+import form_check
 from settings import settings
 
 CLAUDE = "claude"
@@ -74,7 +75,7 @@ def cover_reason(pick: dict, cfg: dict) -> str | None:
     if not cfg.get("cover_letters", True):
         return None
     try:
-        level = fetch_jd.cover_field(pick.get("url") or "")
+        level = fetch_jd.cover_field(pick.get("url") or "") or form_check.account_cover_field(pick.get("url") or "", cfg)
     except fetch_jd.FetchError as e:
         print(f"  {pick['slug']}: could not read application form, falling back to JD text ({e})", file=sys.stderr)
         level = None
