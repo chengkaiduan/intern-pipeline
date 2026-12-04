@@ -25,6 +25,15 @@ done
 
 RUN="state/$DATE"; mkdir -p "$RUN" state
 LOG="$RUN/run.log"
+# One run at a time, once a day: launchd may fire a missed 4am run on wake while a manual run is going.
+LOCK="state/run.lock"
+if ! mkdir "$LOCK" 2>/dev/null; then
+  if kill -0 "$(cat "$LOCK/pid" 2>/dev/null)" 2>/dev/null; then echo "another run is in progress; exiting" >&2; exit 0; fi
+  rm -rf "$LOCK"; mkdir "$LOCK" || exit 1          # stale lock from a killed run
+fi
+echo $$ > "$LOCK/pid"
+trap 'rm -rf "$LOCK"' EXIT
+if [ "$DRY" = 0 ] && [ -f "$RUN/done" ]; then echo "$DATE already ran (rm $RUN/done to force)" >&2; exit 0; fi
 START_TS=$(date +%s)
 # macOS has no coreutils `timeout`; perl alarm does the same job.
 with_timeout() { local secs="$1"; shift; perl -e 'alarm shift; exec @ARGV' "$secs" "$@"; }
@@ -147,5 +156,6 @@ seen |= {c["id"] for c in cands}
 json.dump(sorted(seen), open(sys.argv[2], "w"))
 EOF
 echo "$START_TS" > state/last_success.txt
+[ "$DRY" = 0 ] && touch "$RUN/done"
 log "done in $(( ($(date +%s) - START_TS) / 60 )) min"
 exit 0
