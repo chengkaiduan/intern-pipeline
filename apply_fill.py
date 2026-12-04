@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 """Fill application forms for tonight's picks and leave them open for review. Never submits.
 
-For every pick with a finished resume whose posting is on a supported site (Greenhouse, Lever),
-open the form in a dedicated Chrome window (its own profile, separate from your everyday Chrome),
+For every pick with a finished resume, open the application in a dedicated Chrome window (its own profile, separate from your everyday Chrome),
 fill it from profile.yaml `application_answers` + the masterdoc, attach the tailored resume (and
 cover letter when one was written), and leave the tab open on the filled form. You read it and
 press Submit yourself.
+
+Routes: Greenhouse and Lever (tuned single-page readers); Ashby, Greenhouse embedded on company
+sites, Workday (candidate account), Oracle (email + emailed code), and any other career site
+(follow its Apply button) go through apply_generic, page after page with the form's own
+Next/Continue button, stopping at the page that offers only Submit. Captchas and sign-in walls
+are not worked around: the tab is left open and the email says why. Tabs from earlier days are
+closed at the start of each run.
 
 Standard questions (name, work authorization, EEO, school) are answered by fixed rules. Anything
 else goes to one `claude -p` call per application; a select answer is only used when it matches
@@ -22,12 +28,16 @@ import re
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import yaml
 
+import apply_generic as G
+import fetch_jd
+import form_check
 from settings import settings
 
 ROOT = Path(__file__).resolve().parent
@@ -36,8 +46,15 @@ CHROME_PROFILE = Path.home() / ".intern-pipeline" / "apply-chrome"
 GREENHOUSE = re.compile(r"/(?P<board>[A-Za-z0-9_-]+)/jobs/(?P<job>\d+)/?$")
 GREENHOUSE_HOSTS = ("job-boards.greenhouse.io", "boards.greenhouse.io", "job-boards.eu.greenhouse.io")
 LEVER = re.compile(r"^/(?P<co>[A-Za-z0-9_.-]+)/(?P<job>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(/apply)?/?$")
-LEVER_HOSTS = ("jobs.lever.co",)
+LEVER_HOSTS = ("jobs.lever.co", "jobs.eu.lever.co")
+ASHBY = re.compile(r"^/(?P<co>[^/]+)/(?P<job>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(/application)?/?$")
+ASHBY_HOSTS = ("jobs.ashbyhq.com",)
+GUARDED = re.compile(r"(^|\.)(smartrecruiters\.com|icims\.com)$")
+MAX_PAGES = 10
+PER_APPLICATION_S = 25 * 60
+TABS_FILE = ROOT / "state" / "apply_tabs.json"
 SUBMIT_WORDS = re.compile(r"submit|apply|send application", re.I)
+SOURCE_PATTERNS = [r"^LinkedIn", r"job board", r"social media", r"internet|online|website", r"^Other"]
 DECLINE = [r"decline|prefer not|don.?t wish|do not wish|choose not|not to (say|answer|disclose|identify)"]
 
 
@@ -45,17 +62,36 @@ class FillError(Exception):
     pass
 
 
+class Blocked(Exception):
+    """The form cannot be reached without the candidate (captcha, sign-in, no form)."""
+
+
 # ---------- which postings can be filled ----------
 
 def site(url: str) -> str | None:
-    parts = urlsplit(url or "")
-    if parts.scheme != "https":
+    """Which entry route a posting URL takes. Hosts are parsed, never substring-matched."""
+    try:
+        parts = urlsplit(url or "")
+    except ValueError:
         return None
-    if parts.hostname in GREENHOUSE_HOSTS and GREENHOUSE.search(parts.path):
+    host = (parts.hostname or "").lower()
+    if parts.scheme != "https" or not host or parts.username or parts.port not in (None, 443):
+        return None
+    if host in GREENHOUSE_HOSTS and GREENHOUSE.search(parts.path):
         return "greenhouse"
-    if parts.hostname in LEVER_HOSTS and LEVER.match(parts.path):
+    if host in LEVER_HOSTS and LEVER.match(parts.path):
         return "lever"
-    return None
+    if host in ASHBY_HOSTS and ASHBY.match(parts.path):
+        return "ashby"
+    if form_check.is_workday(url):
+        return "workday"
+    if form_check.is_oracle(url):
+        return "oracle"
+    if re.search(r"(^|&)gh_jid=\d+(&|$)", parts.query):
+        return "embedded_greenhouse"
+    if GUARDED.search(host):
+        return "guarded"
+    return "generic"
 
 
 def form_url(url: str) -> str:
@@ -67,7 +103,23 @@ def form_url(url: str) -> str:
     if kind == "lever":
         m = LEVER.match(parts.path)
         return f"https://{parts.hostname}/{m['co']}/{m['job']}/apply"
+    if kind == "ashby":
+        m = ASHBY.match(parts.path)
+        return f"https://{parts.hostname}/{m['co']}/{m['job']}/application"
     raise FillError(f"not a supported application URL: {url[:80]}")
+
+
+def embedded_greenhouse_url(url: str) -> str | None:
+    """Company career pages that embed a Greenhouse form (?gh_jid=...): the same form on Greenhouse."""
+    job = re.search(r"(?:^|&)gh_jid=(\d+)", urlsplit(url).query)
+    board = fetch_jd._greenhouse_board_from_page(url) if job else None
+    if not (job and board and re.fullmatch(r"[A-Za-z0-9_-]+", board)):
+        return None
+    try:
+        fetch_jd._get_json(f"https://boards-api.greenhouse.io/v1/boards/{board}/jobs/{job[1]}")
+    except Exception:  # noqa: BLE001  board guessed wrong or posting closed
+        return None
+    return f"https://job-boards.greenhouse.io/{board}/jobs/{job[1]}"
 
 
 # ---------- the dedicated Chrome window ----------
@@ -80,10 +132,26 @@ def _cdp_alive(port: int) -> bool:
         return False
 
 
+def _page_targets(port: int) -> int:
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=3) as r:
+            return sum(1 for t in json.loads(r.read()) if t.get("type") == "page")
+    except (OSError, ValueError):
+        return 0
+
+
 def chrome_endpoint(port: int = CHROME_PORT) -> str:
     """Start (or reuse) a Chrome with its own profile, listening for automation on localhost only.
-    `open -g` keeps it in the background so it never takes focus."""
+    `open -g` keeps it in the background so it never takes focus. A Chrome left with no window
+    cannot be driven, so that one is quit (only the dedicated profile, never your own Chrome)."""
+    if _cdp_alive(port) and not _page_targets(port):
+        subprocess.run(["pkill", "-f", "--", f"user-data-dir={CHROME_PROFILE}"], check=False)
+        for _ in range(20):
+            if not _cdp_alive(port):
+                break
+            time.sleep(0.5)
     if not _cdp_alive(port):
+        front = _frontmost_pid()
         CHROME_PROFILE.mkdir(parents=True, exist_ok=True)
         subprocess.run(["open", "-g", "-n", "-a", "Google Chrome", "--args",
                         f"--user-data-dir={CHROME_PROFILE}", f"--remote-debugging-port={port}",
@@ -95,7 +163,38 @@ def chrome_endpoint(port: int = CHROME_PORT) -> str:
             time.sleep(0.5)
         else:
             raise FillError("could not start the application Chrome window")
+        time.sleep(1.5)
+        _refocus(front)          # a newly started Chrome takes focus despite `open -g`; hand it back
     return f"http://127.0.0.1:{port}"
+
+
+def _frontmost_pid() -> str:
+    r = subprocess.run(["osascript", "-e", 'tell application "System Events" to get unix id of first process whose frontmost is true'],
+                       capture_output=True, text=True)
+    return r.stdout.strip()
+
+
+_USER_FRONT = {"pid": ""}
+
+
+def _apply_chrome_pids() -> set[str]:
+    r = subprocess.run(["pgrep", "-f", "--", f"user-data-dir={CHROME_PROFILE}"], capture_output=True, text=True)
+    return set(r.stdout.split())
+
+
+def guard_focus():
+    """If a site made the application Chrome jump to the front, give focus back to whatever had it."""
+    front = _frontmost_pid()
+    if front and front in _apply_chrome_pids():
+        _refocus(_USER_FRONT["pid"])
+    elif front:
+        _USER_FRONT["pid"] = front
+
+
+def _refocus(pid: str):
+    if pid.isdigit():
+        subprocess.run(["osascript", "-e", f'tell application "System Events" to set frontmost of (first process whose unix id is {pid}) to true'],
+                       capture_output=True, text=True)
 
 
 def background_tab(context):
@@ -254,9 +353,33 @@ def rule_answer(field: dict, who: dict, ans: dict, job_locations: list[str]):
     def has(pat):
         return re.search(pat, L) is not None
 
+    if has(r"autofill|auto-fill|parse your resume|import (from|your) resume"):
+        return ("skip",)
     if kind == "file":
-        return ("file", "resume") if has(r"resume|\bcv\b") or field["key"] == "resume" else \
-               ("file", "cover") if has(r"cover") or field["key"] == "cover_letter" else None
+        return ("file", "cover") if has(r"cover") or field["key"] == "cover_letter" else \
+               ("file", "resume") if has(r"resume|\bcv\b|attach|upload|drop|^file|document") or field["key"] == "resume" else None
+    if has(r"signature|sign here|type your (full )?name to sign"):
+        return ("skip",)           # signing is the candidate's act: always left for review
+    if has(r"text messages?|\bsms\b|texting") or \
+            (kind == "choices" and re.search(r"text messages?|\bsms\b", " ".join(field.get("options") or []), re.I)):
+        return ("pick", DECLINE + [r"^No\b", r"do not consent"], None) if kind != "text" else ("skip",)
+    if kind == "choices" and len(field.get("options") or []) == 1 and \
+            has(r"\b(i )?(have read|agree|acknowledge|certify|understand|attest|accept)\b|privacy (policy|notice)|terms"):
+        return ("pick", [r"."], None)
+    if has(r"middle name|suffix|extension|address line 2|apartment|suite"):
+        return ("skip",) if not field["required"] else None
+    if has(r"phone device|phone type|device type"):
+        return ("pick", [r"^Mobile", r"^Cell"], None)
+    if has(r"country (phone )?code|phone country|dialing code"):
+        return ("pick", [r"^United States( of America)? ?\(\+1\)", r"^United States", r"\+1\b"], "United States")
+    if has(r"^(today'?s )?date$|^date signed|today'?s date"):
+        return ("text", time.strftime("%m/%d/%Y")) if field.get("input_type") != "date" else ("text", time.strftime("%Y-%m-%d"))
+    if has(r"^state\b|state/province|^province|^region\b|state of residence"):
+        st = city.split(",")[1].strip() if "," in city else ""
+        return ("pick", [rf"^{re.escape(st)}$", rf"^{re.escape(st)}\b"], st) if kind == "select" else \
+               ("pick", [rf"^{re.escape(st)}$", rf"^{re.escape(st)}\b"], None) if kind != "text" else ("text", st)
+    if has(r"^city\b") and not has(r"location"):
+        return ("text", city.split(",")[0]) if kind == "text" else ("pick", [rf"^{re.escape(city.split(',')[0])}\b"], city.split(",")[0])
     if has(r"^(legal )?first name"):
         return ("text", who["first"])
     if has(r"^(legal )?last name"):
@@ -280,7 +403,7 @@ def rule_answer(field: dict, who: dict, ans: dict, job_locations: list[str]):
     if has(r"^(street )?address( line)? ?1?$|^street address"):
         return ("text", ans["street"]) if ans.get("street") and "berkeley" in city.lower() else None
     if has(r"^country"):
-        return ("pick", [r"^United States"], "United States")
+        return ("pick", [r"^United States( of America)?( \+1)?$", r"^United States(?! Minor)", r"^USA?$"], "United States")
     if has(r"^location|current location|^city\b|\bcity\b.*\b(live|located|reside)|\(city\)"):
         town = city.split(",")[0]
         state = city.split(",")[1].strip() if "," in city else ""
@@ -292,7 +415,8 @@ def rule_answer(field: dict, who: dict, ans: dict, job_locations: list[str]):
     if has(r"^degree"):
         return ("pick", [r"^Bachelor'?s? of Science", r"Bachelor", r"\bB\.?S\b"], None)
     if has(r"^discipline|^major|field of study"):
-        return ("pick", [r"^Electrical Engineering (and|&) Computer", r"^Computer Science$", r"^Computer (Science|Engineering)"], "Computer") \
+        return ("pick", [r"^Electrical Engineering (and|&) Computer", r"^Computer Science$", r"^Computer (Science|Engineering)",
+                         r"^Computer and Information Sciences?$", r"^Electrical"], "Computer Science") \
             if kind == "select" else ("text", "Electrical Engineering & Computer Sciences")
     for which, key in (("start", "school_start"), ("end", "graduation")):
         month, year = ans[key].split()
@@ -317,13 +441,16 @@ def rule_answer(field: dict, who: dict, ans: dict, job_locations: list[str]):
     if has(r"\brace\b|ethnic"):
         return ("pick", [r"^East Asian", r"^Asian(?!.*(Indian|South))", r"Asian"], None)
     if has(r"veteran"):
-        return ("pick", [r"not a (protected )?veteran", r"^I am not", r"^No\b"], None)
+        return ("pick", [r"^(No,? )?I am not a (protected )?veteran\.?$", r"^(No,? )?I am not a (protected )?veteran(?!.*\b(but|spouse|however)\b)",
+                         r"^No\.?$", r"not a (protected )?veteran(?!.*\b(but|spouse|however)\b)"], None)
     if has(r"disabilit"):
         return ("pick", [r"^No,? I (do not|don.?t)", r"^No\b"], None)
-    if has(r"how did you (hear|find|learn)|where did you hear"):
-        return ("pick", [r"^LinkedIn", r"job board", r"^Other"], None) if kind != "text" else ("text", "LinkedIn")
+    if has(r"how did you (hear|find|learn)|where did you hear|source of (application|referral)|referral source"):
+        return ("pick", SOURCE_PATTERNS, None) if kind != "text" else ("text", "LinkedIn")
     if has(r"relocat"):
         return ("pick", [r"^Yes"], None) if kind != "text" else ("text", "Yes")
+    if has(r"desired (salary|pay|compensation|rate)|salary (expectation|requirement)|expected (salary|pay|compensation)|compensation expectation"):
+        return ("text", ans["desired_pay"]) if ans.get("desired_pay") and kind in ("text", "textarea") else None
     if has(r"\bgpa\b|grade point"):
         return ("text", ans["gpa"]) if field["required"] and kind in ("text", "textarea") else ("skip",) if not field["required"] else None
     return None
@@ -446,9 +573,13 @@ def check_choice(page, ref: str):
 
 def require_site(page, kind: str):
     """Personal data is only typed into a page that is still on the expected application site."""
+    require_host(page, SITES[kind]["hosts"])
+
+
+def require_host(page, hosts) -> None:
     parts = urlsplit(page.url)
-    if parts.scheme != "https" or parts.hostname not in SITES[kind]["hosts"]:
-        raise FillError(f"page is no longer on the {kind} site ({parts.hostname}); nothing typed")
+    if parts.scheme != "https" or parts.hostname not in hosts:
+        raise FillError(f"page is no longer on the application site ({parts.hostname}); nothing typed")
 
 
 def fill_form(page, kind: str, pick: dict, cfg: dict, files: dict, ctx: dict) -> dict:
@@ -547,18 +678,326 @@ def fill_form(page, kind: str, pick: dict, cfg: dict, files: dict, ctx: dict) ->
     return {"filled": filled, "blank": blank, "note": note}
 
 
+# ---------- any other site: one generic page at a time ----------
+
+def blankish(v: str) -> bool:
+    return not (v or "").strip() or bool(re.match(r"^\s*(select|choose|--|please select)", v, re.I))
+
+
+def fill_generic_page(page, hosts, pick: dict, cfg: dict, files: dict, ctx: dict, used_files: set) -> dict:
+    """Country first (choosing it redraws address fields on many sites), then the whole page."""
+    first = [f for f in G.inventory(page) if re.match(r"country\b", f["label"], re.I) and f["kind"] in ("select", "native_select")]
+    early = {"filled": [], "blank": [], "note": ""}
+    if first:
+        early = _fill_fields(page, first, hosts, pick, cfg, files, ctx, used_files, ask=False)
+        page.wait_for_timeout(2000)
+    rest = _fill_fields(page, G.inventory(page), hosts, pick, cfg, files, ctx, used_files, ask=True,
+                        skip_labels={x["label"] for x in early["filled"]})
+    return {"filled": early["filled"] + rest["filled"], "blank": early["blank"] + rest["blank"],
+            "note": rest["note"]}
+
+
+def _fill_fields(page, fields, hosts, pick: dict, cfg: dict, files: dict, ctx: dict, used_files: set,
+                 ask: bool = True, skip_labels: set = frozenset()) -> dict:
+    who, ans = ctx["who"], cfg["application_answers"]
+    fields = [f for f in fields if f["label"] not in skip_labels]
+    plan, unknown = {}, []
+    for f in fields:
+        rule = rule_answer(f, who, ans, pick.get("locations") or [])
+        if rule and rule[0] == "file" and rule[1] in used_files:
+            rule = ("skip",)                     # already uploaded on an earlier page
+        prefilled = f["kind"] in ("text", "textarea", "select", "native_select") and not blankish(f.get("value", ""))
+        if rule is None and (prefilled or f["kind"] == "file" or not f["label"]):
+            continue                             # the site or its resume parser filled it; leave it
+        if rule and rule[0] == "pick" and f["kind"] in ("select", "native_select") and not blankish(f.get("value", "")) \
+                and first_match([f["value"]], rule[1]):
+            continue                             # already showing the right answer
+        if f["kind"] == "select" and (rule is None or (rule[0] == "pick" and not rule[2])):
+            try:
+                f["options"] = [t for t, _ in G.open_select(page, f["key"])]
+            except Exception:  # noqa: BLE001
+                f["options"] = []
+            G.close_select(page)
+        if rule is None:
+            unknown.append(f)
+        elif rule[0] == "pick" and not rule[2]:
+            choice = first_match(f["options"], rule[1])
+            if choice is None:
+                unknown.append(f)
+            else:
+                plan[f["key"]] = ("option", [choice] if f.get("multi") else choice, None)
+        else:
+            plan[f["key"]] = rule
+
+    note = ""
+    askable = [f for f in unknown if f["kind"] != "file" and f["label"]] if ask else []
+    try:
+        raw = ask_model(askable, ctx)
+    except (FillError, subprocess.TimeoutExpired, ValueError) as e:
+        raw, note = {}, f"model step failed, those questions left blank: {str(e)[:120]}"
+    for f in askable:
+        v = vet_model_answer(f, raw.get(f["key"]))
+        if v is not None:
+            plan[f["key"]] = ("text", v) if f["kind"] in ("text", "textarea") else ("option", v, None)
+
+    require_host(page, hosts)
+    filled, blank, typed = [], [], []
+    for f in fields:
+        key, step = f["key"], plan.get(f["key"])
+        label = f["label"] or f["kind"]
+        if step is None and f not in askable and not (f["required"] and blankish(f.get("value", "")) and f["kind"] != "file"):
+            continue
+        require_host(page, hosts)
+        done, shown = False, ""
+        try:
+            if step is None or step[0] == "skip":
+                pass
+            elif step[0] == "clear":
+                G.loc(page, key).fill("")
+            elif step[0] == "file":
+                path = files.get(step[1])
+                if path and Path(path).name in page.inner_text("body"):
+                    used_files.add(step[1])          # already attached (an earlier run saved it on the draft)
+                    done, shown = True, f"{Path(path).name} (already attached)"
+                elif path:
+                    G.loc(page, key).set_input_files(path)
+                    used_files.add(step[1])
+                    page.wait_for_timeout(4000)  # resume parsers rewrite the page after an upload
+                    done, shown = True, Path(path).name
+            elif step[0] == "text":
+                el = G.loc(page, key)
+                el.scroll_into_view_if_needed(timeout=5000)
+                el.fill(step[1])
+                done, shown = True, step[1]
+                typed.append((f, label))
+            elif step[0] == "pick":
+                opts = G.open_select(page, key, step[2])
+                choice = first_match([t for t, _ in opts], step[1])
+                if choice:
+                    page.locator(dict(opts)[choice]).first.click()
+                    page.wait_for_timeout(500)
+                    done, shown = G.shows(page, key, choice), choice
+                else:
+                    G.close_select(page)
+            elif step[0] == "option":
+                vals = step[1] if isinstance(step[1], list) else [step[1]]
+                if f["kind"] == "choices":
+                    done = all(G.click_choice(page, f["ids"][f["options"].index(o)], f.get("buttons")) for o in vals)
+                elif f["kind"] == "native_select":
+                    G.loc(page, key).select_option(label=vals[0])
+                    done = True
+                else:
+                    done = all(G.select_option(page, key, o) for o in vals)
+                    if not done and re.search(r"hear|source|referr", label, re.I):
+                        done, vals = nested_pick(page, key, vals[0])
+                shown = "; ".join(vals)
+                if not done:
+                    shown = f"did not stay selected: {shown}"
+        except Exception as e:  # noqa: BLE001  one bad field must not lose the rest of the page
+            done, shown = False, f"error: {type(e).__name__}: {str(e)[:120]}"
+        if done:
+            filled.append({"label": label, "value": shown, "by": "model" if f in askable else "rule"})
+        elif f["required"] or (step is not None and step[0] not in ("skip", "clear")) or f in askable:
+            blank.append({"label": label, "required": bool(f["required"]), **({"why": shown} if shown else {})})
+    page.wait_for_timeout(800)
+    fresh = {x["label"]: x.get("value", "") for x in G.inventory(page)} if typed else {}
+    for f, label in typed:
+        try:
+            still = G.loc(page, f["key"]).input_value(timeout=2000).strip()
+        except Exception:  # noqa: BLE001  element replaced by a re-render: look it up again by its label
+            still = (fresh.get(f["label"]) or "").strip()
+        if not still:
+            filled[:] = [x for x in filled if x["label"] != label]
+            blank.append({"label": label, "required": bool(f["required"]), "why": "the form cleared this field"})
+    return {"filled": filled, "blank": blank, "note": note}
+
+
+def nested_pick(page, key: str, first_choice: str) -> tuple[bool, list[str]]:
+    """Workday-style source pickers open a second list (e.g. "Job Board" -> "LinkedIn")."""
+    path = [first_choice]
+    opts = G.visible_options(page, key)
+    for _ in range(3):
+        if not opts:
+            break
+        choice = first_match([t for t, _ in opts], SOURCE_PATTERNS) or opts[0][0]
+        page.locator(dict(opts)[choice]).first.click()
+        page.wait_for_timeout(1200)
+        path.append(choice)
+        if G.shows(page, key, choice):
+            G.close_select(page)
+            return True, path
+        opts = G.visible_options(page, key)
+    G.close_select(page)
+    return False, path
+
+
+def workday_add_education(page):
+    """Workday's My Experience page starts with an empty Education list; open one entry for the school."""
+    section = page.locator("[role=group][aria-labelledby]").filter(has_text=re.compile(r"^\s*Education", re.I))
+    if not section.count() or section.first.locator("input").count():
+        return
+    add = section.first.locator("button[data-automation-id=add-button]")
+    if add.count():
+        add.first.click()
+        page.wait_for_timeout(2500)
+
+
+def workday_drop_duplicate_files(page, names: list[str]):
+    """Earlier runs may have attached the same resume more than once; keep one copy of each."""
+    for name in names:
+        for _ in range(10):
+            dels = page.locator(f'[data-automation-id=delete-file][aria-label="Delete {name}"]')
+            n = dels.count()
+            if n <= 1:
+                break
+            dels.last.click()
+            for _ in range(20):
+                page.wait_for_timeout(300)
+                if dels.count() < n:
+                    break
+
+
+def page_signature(page) -> str:
+    try:
+        step = page.locator("[data-automation-id=progressBarActiveStep]").first.inner_text(timeout=1000)
+    except Exception:  # noqa: BLE001
+        step = ""
+    return page.url + "|" + step + "|" + "|".join(f["label"] for f in G.inventory(page))[:4000]
+
+
+def settle(page, wait_ms: int = 3000):
+    try:
+        page.wait_for_load_state("domcontentloaded", timeout=30000)
+    except Exception:  # noqa: BLE001
+        pass
+    page.wait_for_timeout(wait_ms)
+    for _ in range(10):                          # single-page apps render their fields late
+        if G.inventory(page):
+            break
+        page.wait_for_timeout(1000)
+
+
+def fill_flow(page, hosts, pick: dict, cfg: dict, files: dict, ctx: dict, deadline: float) -> dict:
+    """Fill page after page, moving on with the form's own Next/Continue button, until the page that
+    only offers Submit (left for the candidate), a page the site will not let us leave, or a block."""
+    filled, blank, notes, used = [], [], [], set()
+    stopped, final, n = "", None, 0
+    for n in range(1, MAX_PAGES + 1):
+        require_host(page, hosts)
+        if G.captcha_blocking(page):
+            stopped = f"captcha on page {n}"
+            break
+        if form_check.is_workday(page.url):
+            workday_add_education(page)
+            workday_drop_duplicate_files(page, [Path(v).name for v in files.values() if v])
+        rep = fill_generic_page(page, hosts, pick, cfg, files, ctx, used)
+        filled += [{**x, "page": n} for x in rep["filled"]]
+        blank += [{**x, "page": n} for x in rep["blank"]]
+        if rep["note"]:
+            notes.append(rep["note"])
+        nxt = G.next_button(page)
+        if not nxt:
+            final = G.final_button_text(page)
+            if not final:
+                stopped = f"page {n} has neither a Next nor a Submit button"
+            break
+        if any(b["required"] for b in rep["blank"]):
+            stopped = f"page {n} has required fields left, so it was not moved past"
+            break
+        if time.time() > deadline:
+            stopped = f"time limit reached on page {n}"
+            break
+        before = page_signature(page)
+        require_host(page, hosts)
+        page.locator(nxt).first.click()
+        settle(page)
+        guard_focus()
+        if page_signature(page) == before:
+            stopped = f"the site did not move past page {n}: {G.page_errors(page) or 'no error shown'}"
+            break
+    if not stopped and not final:
+        stopped = f"stopped after {MAX_PAGES} pages"
+    return {"filled": filled, "blank": blank, "note": "; ".join(notes), "pages": n,
+            "final_button": final, "stopped": stopped}
+
+
+# ---------- getting to the form ----------
+
+def enter_workday(page, url: str, cfg: dict) -> set:
+    acct = form_check.account(cfg)
+    if not acct:
+        raise Blocked("Workday needs application_account in profile.yaml")
+    page.goto(form_check.workday_apply_url(url), wait_until="domcontentloaded", timeout=45000)
+    page.wait_for_selector("input[data-automation-id=email], [data-automation-id=pageFooterNextButton]", timeout=40000)
+    if page.locator("input[data-automation-id=email]").count():
+        try:
+            form_check._workday_auth(page, acct)
+        except fetch_jd.FetchError as e:
+            raise Blocked(f"Workday sign-in: {e}") from e
+    settle(page, 4000)
+    return {urlsplit(page.url).hostname}
+
+
+def enter_oracle(page, url: str, cfg: dict) -> set:
+    acct = form_check.account(cfg)
+    if not acct:
+        raise Blocked("Oracle needs application_account in profile.yaml")
+    try:
+        form_check.oracle_enter(page, url, acct)
+    except fetch_jd.FetchError as e:
+        raise Blocked(f"Oracle sign-in: {e}") from e
+    settle(page, 3000)
+    return {urlsplit(page.url).hostname}
+
+
+def enter_generic(page, url: str) -> tuple[str, str | set]:
+    """Open a posting on any other site and follow its Apply button (at most three hops).
+    Returns ("route", url) when it lands on a site with its own route, else ("form", hosts)."""
+    page.goto(url, wait_until="domcontentloaded", timeout=45000)
+    settle(page, 3000)
+    for _hop in range(3):
+        kind = site(page.url)
+        if kind in ("greenhouse", "lever", "ashby", "workday", "oracle"):
+            return "route", page.url
+        if G.captcha_blocking(page):
+            raise Blocked(f"captcha on {urlsplit(page.url).hostname}")
+        if G.login_wall(page):
+            raise Blocked(f"sign-in required on {urlsplit(page.url).hostname}")
+        fields = G.inventory(page)
+        if sum(1 for f in fields if f["kind"] != "choices") >= 3 and \
+                any(re.search(r"name|e-?mail", f["label"], re.I) for f in fields):
+            return "form", {urlsplit(page.url).hostname}
+        frame = page.locator("iframe[src*='greenhouse.io'], iframe[src*='lever.co'], iframe[src*='ashbyhq.com']")
+        if frame.count():
+            return "route", frame.first.get_attribute("src")
+        sel = G.entry_link(page)
+        if not sel:
+            raise Blocked(f"no application form or Apply button found on {urlsplit(page.url).hostname}")
+        el = page.locator(sel).first
+        href = el.get_attribute("href") or ""
+        target = urllib.parse.urljoin(page.url, href) if href and not href.startswith(("javascript:", "#")) else ""
+        if target.startswith("https://"):
+            page.goto(target, wait_until="domcontentloaded", timeout=45000)
+        else:
+            el.click()
+        settle(page, 3000)
+    raise Blocked(f"could not reach an application form from {urlsplit(url).hostname}")
+
+
 # ---------- one application ----------
 
 def candidate(cfg: dict) -> dict:
     prof = yaml.safe_load((ROOT / "resume" / "masterdoc.yaml").read_text())["profile"]
     first, last = prof["name"].split(" ", 1)
-    link = lambda k: ("https://" + prof["links"][k]) if (prof.get("links") or {}).get(k) else ""  # noqa: E731
+    def link(k):   # full https://www. form: Workday rejects linkedin.com/in/... without www
+        v = (prof.get("links") or {}).get(k) or ""
+        v = re.sub(r"^(https?://)?(www\.)?", "", v)
+        return f"https://www.{v}" if v.startswith("linkedin.com") else (f"https://{v}" if v else "")
     return {"first": first, "last": last, "email": prof["email"], "phone": re.sub(r"\D", "", prof["phone"])[-10:],
             "linkedin": link("linkedin"), "github": link("github")}
 
 
-def fill_one(context, pick: dict, cfg: dict) -> dict:
-    url = form_url(pick["url"])
+def prepare(pick: dict, cfg: dict) -> tuple[dict, dict]:
     job_dir = Path(pick["pdf"]).parent
     files = {"resume": pick["pdf"], "cover": pick.get("cover_pdf") or None}
     for k, v in files.items():
@@ -569,24 +1008,127 @@ def fill_one(context, pick: dict, cfg: dict) -> dict:
     who = candidate(cfg)
     ctx = {"who": who, "company": pick.get("company", ""), "title": pick.get("title", ""), "jd": jd, "resume": resume_txt,
            "facts": {**cfg["application_answers"], "name": f"{who['first']} {who['last']}", "linkedin": who["linkedin"], "github": who["github"]}}
+    return files, ctx
 
-    page = background_tab(context)
+
+def fill_simple(page, kind: str, url: str, pick: dict, cfg: dict, files: dict, ctx: dict) -> dict:
+    """Greenhouse and Lever: one page, filled with their own tuned field readers."""
+    url = form_url(url)
     page.goto(url, wait_until="domcontentloaded", timeout=45000)
     landed = urlsplit(page.url)
-    if landed.hostname not in SITES[site(url)]["hosts"]:
-        page.close()
+    if landed.hostname not in SITES[kind]["hosts"]:
         raise FillError(f"posting redirected to another site ({landed.hostname}); not filled")
     if "error=true" in landed.query or not page.locator("form input[type=file], form input[name=name], form #first_name").count():
         page.wait_for_timeout(4000)
         if not page.locator("form input").count() or "error=true" in urlsplit(page.url).query:
-            page.close()
-            raise FillError("posting is closed or has no application form")
+            raise Blocked("posting is closed or has no application form")
     page.wait_for_timeout(1500)
-    report = fill_form(page, site(url), pick, cfg, files, ctx)
-    report.update(status="filled", url=url, at=int(time.time()))
-    (job_dir / "application.json").write_text(json.dumps(report, indent=1, ensure_ascii=False))
-    page.evaluate("window.scrollTo(0, 0)")
+    report = fill_form(page, kind, pick, cfg, files, ctx)
+    report.update(status="filled", pages=1, final_button="Submit application")
+    return report
+
+
+def greenhouse_from_embed(src: str) -> str | None:
+    parts = urlsplit(urllib.parse.urljoin("https://boards.greenhouse.io/", src or ""))
+    q = urllib.parse.parse_qs(parts.query)
+    if parts.hostname in GREENHOUSE_HOSTS and parts.path.startswith("/embed/job_app") and q.get("for") and q.get("token"):
+        board, job = q["for"][0], q["token"][0]
+        if re.fullmatch(r"[A-Za-z0-9_-]+", board) and job.isdigit():
+            return f"https://job-boards.greenhouse.io/{board}/jobs/{job}"
+    return None
+
+
+def fill_one(context, pick: dict, cfg: dict, today: str) -> dict:
+    files, ctx = prepare(pick, cfg)
+    url, kind = pick["url"], site(pick["url"])
+    if kind == "embedded_greenhouse":
+        gh = embedded_greenhouse_url(url)
+        url, kind = (gh, "greenhouse") if gh else (url, "generic")
+    page = background_tab(context)
+    register_tab(page, today, pick.get("slug", ""))
+    deadline = time.time() + PER_APPLICATION_S
+    try:
+        for _ in range(3):                       # a career page may hand over to a known form site
+            if kind in ("greenhouse", "lever"):
+                report = fill_simple(page, kind, url, pick, cfg, files, ctx)
+                break
+            if kind == "ashby":
+                page.goto(form_url(url), wait_until="domcontentloaded", timeout=45000)
+                settle(page, 3000)
+                hosts = set(ASHBY_HOSTS)
+            elif kind == "workday":
+                hosts = enter_workday(page, url, cfg)
+            elif kind == "oracle":
+                hosts = enter_oracle(page, url, cfg)
+            else:
+                how, got = enter_generic(page, url)
+                if how == "route":
+                    nxt = greenhouse_from_embed(got) or got
+                    if site(nxt) not in ("greenhouse", "lever", "ashby", "workday", "oracle"):
+                        raise Blocked(f"form is embedded from a site this cannot fill ({urlsplit(nxt).hostname})")
+                    url, kind = nxt, site(nxt)
+                    continue
+                hosts = got
+            report = fill_flow(page, hosts, pick, cfg, files, ctx, deadline)
+            report["status"] = "filled" if report["final_button"] and not report["stopped"] else "partial"
+            break
+        else:
+            raise Blocked("too many redirects between career sites")
+    except Blocked as e:
+        report = {"status": "blocked", "reason": str(e), "filled": [], "blank": []}
+    report.update(url=page.url, at=int(time.time()), route=kind)
+    (Path(pick["pdf"]).parent / "application.json").write_text(json.dumps(report, indent=1, ensure_ascii=False))
+    try:
+        page.evaluate("window.scrollTo(0, 0)")
+    except Exception:  # noqa: BLE001
+        pass
     return report      # the tab stays open; nothing here ever clicks a submit button
+
+
+# ---------- keeping only today's tabs ----------
+
+def _target_id(page) -> str:
+    cdp = page.context.new_cdp_session(page)
+    try:
+        return cdp.send("Target.getTargetInfo")["targetInfo"]["targetId"]
+    finally:
+        cdp.detach()
+
+
+def _load_tabs() -> dict:
+    try:
+        return json.loads(TABS_FILE.read_text())
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def register_tab(page, today: str, slug: str):
+    tabs = _load_tabs()
+    tabs[_target_id(page)] = {"date": today, "slug": slug}
+    TABS_FILE.parent.mkdir(exist_ok=True)
+    TABS_FILE.write_text(json.dumps(tabs, indent=1))
+
+
+def prune_tabs(context, today: str) -> int:
+    """Close the application tabs this tool opened on earlier days. Tabs it did not open are left alone."""
+    tabs, closed, alive = _load_tabs(), 0, set()
+    for p in list(context.pages):
+        try:
+            tid = _target_id(p)
+        except Exception:  # noqa: BLE001
+            continue
+        alive.add(tid)
+        if tid in tabs and tabs[tid]["date"] != today:
+            if len(context.pages) > 1:
+                p.close()
+            else:                                # keep the window alive: a Chrome with no tabs cannot be driven
+                p.goto("about:blank")
+            closed += 1
+            tabs.pop(tid)
+    tabs = {k: v for k, v in tabs.items() if k in alive}
+    TABS_FILE.parent.mkdir(exist_ok=True)
+    TABS_FILE.write_text(json.dumps(tabs, indent=1))
+    return closed
 
 
 def main(argv=None):
@@ -601,34 +1143,36 @@ def main(argv=None):
         print("apply_fill: no application_answers in profile.yaml; skipping")
         return 0
     path = Path(args.picks)
+    m = re.search(r"\d{4}-\d{2}-\d{2}", str(path))
+    today = m.group(0) if m else time.strftime("%Y-%m-%d")
     data = json.loads(path.read_text())
     todo = [p for p in data["picks"] if p.get("pdf") and site(p.get("url", ""))
             and (not args.only or args.only in p.get("slug", "")) and (args.only or not p.get("application"))]
     if args.limit:
         todo = todo[:args.limit]
-    if not todo:
-        print(json.dumps({"apply_filled": 0, "apply_supported": 0}))
-        return 0
 
     from playwright.sync_api import sync_playwright
-    ok = 0
+    counts: dict[str, int] = {}
     with sync_playwright() as pw:
         browser = pw.chromium.connect_over_cdp(chrome_endpoint())
         context = browser.contexts[0]
+        print(f"closed {prune_tabs(context, today)} application tabs from earlier days", flush=True)
         for i, p in enumerate(todo, 1):
-            print(f"[{i}/{len(todo)}] filling {p.get('slug')}", flush=True)
+            print(f"[{i}/{len(todo)}] {site(p['url'])}: {p.get('slug')}", flush=True)
+            guard_focus()
             try:
-                rep = fill_one(context, p, cfg)
-                ok += 1
-                print(f"  ok filled={len(rep['filled'])} blank={len(rep['blank'])} "
-                      f"required_blank={sum(b['required'] for b in rep['blank'])}", flush=True)
+                rep = fill_one(context, p, cfg, today)
             except Exception as e:  # noqa: BLE001  per-job failures never abort the night
                 rep = {"status": "failed", "error": f"{type(e).__name__}: {str(e)[:200]}"}
-                print(f"  FAIL {rep['error']}", flush=True)
+            guard_focus()
+            counts[rep["status"]] = counts.get(rep["status"], 0) + 1
+            print(f"  {rep['status']} filled={len(rep.get('filled', []))} pages={rep.get('pages', '-')} "
+                  f"required_blank={sum(b['required'] for b in rep.get('blank', []))} "
+                  f"{rep.get('stopped') or rep.get('reason') or rep.get('error') or ''}"[:300], flush=True)
             p["application"] = rep
             path.write_text(json.dumps(data, indent=1, ensure_ascii=False))
         # disconnect only: the Chrome window and its filled tabs stay open for review
-    print(json.dumps({"apply_filled": ok, "apply_supported": len(todo)}))
+    print(json.dumps({"apply": counts, "apply_attempted": len(todo)}))
     return 0
 
 

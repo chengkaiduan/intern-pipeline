@@ -17,8 +17,11 @@ def rule(label, kind="select", required=True, locs=(), key="q1"):
 
 def test_only_real_greenhouse_hosts_are_supported():
     assert af.site("https://job-boards.greenhouse.io/acme/jobs/123") == "greenhouse"
-    for bad in ("https://job-boards.greenhouse.io.evil.com/acme/jobs/123", "http://job-boards.greenhouse.io/acme/jobs/123",
-                "https://evil.com/job-boards.greenhouse.io/acme/jobs/123", "https://jobs.lever.co/acme/1", ""):
+    for bad in ("https://job-boards.greenhouse.io.evil.com/acme/jobs/123", "https://evil.com/job-boards.greenhouse.io/acme/jobs/123",
+                "https://jobs.lever.co/acme/1"):
+        assert af.site(bad) == "generic", bad          # never routed as Greenhouse
+    for bad in ("http://job-boards.greenhouse.io/acme/jobs/123", "", "https://user@job-boards.greenhouse.io/a/jobs/1",
+                "https://job-boards.greenhouse.io:8443/a/jobs/1"):
         assert af.site(bad) is None, bad
     assert af.form_url("https://boards.greenhouse.io/acme/jobs/123?gh_src=x#app") == "https://boards.greenhouse.io/acme/jobs/123"
 
@@ -28,7 +31,43 @@ def test_lever_urls():
     assert af.site(f"https://jobs.lever.co/tri/{job}") == "lever" and af.site(f"https://jobs.lever.co/tri/{job}/apply") == "lever"
     assert af.form_url(f"https://jobs.lever.co/tri/{job}?lever-source=x") == f"https://jobs.lever.co/tri/{job}/apply"
     for bad in (f"https://jobs.lever.co.evil.com/tri/{job}", f"https://jobs.lever.co/tri/{job}/apply/../../x", "https://jobs.lever.co/tri/not-a-job"):
-        assert af.site(bad) is None, bad
+        assert af.site(bad) == "generic", bad
+
+
+def test_routes():
+    assert af.site("https://jobs.ashbyhq.com/acme/220a440e-5298-4450-a00d-a4fb6391c1d6/application?embed=true") == "ashby"
+    assert af.form_url("https://jobs.ashbyhq.com/acme/220a440e-5298-4450-a00d-a4fb6391c1d6?x=1") == \
+        "https://jobs.ashbyhq.com/acme/220a440e-5298-4450-a00d-a4fb6391c1d6/application"
+    assert af.site("https://acme.wd5.myworkdayjobs.com/External/job/X/Intern_R1") == "workday"
+    assert af.site("https://acme.wd5.myworkdayjobs.com.evil.io/External/job/X") == "generic"
+    assert af.site("https://abcd.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX/job/1") == "oracle"
+    assert af.site("https://acme.com/careers?gh_jid=123") == "embedded_greenhouse"
+    assert af.site("https://jobs.smartrecruiters.com/Acme/1") == "guarded" and af.site("https://careers-x.icims.com/jobs/1") == "guarded"
+    assert af.greenhouse_from_embed("https://boards.greenhouse.io/embed/job_app?for=acme&token=55") == "https://job-boards.greenhouse.io/acme/jobs/55"
+    assert af.greenhouse_from_embed("https://evil.com/embed/job_app?for=acme&token=55") is None
+    assert af.greenhouse_from_embed("https://boards.greenhouse.io/embed/job_app?for=a/../b&token=55") is None
+
+
+def test_never_clicks_a_sending_button():
+    import apply_generic as G
+    for text in ("Next", "Continue", "Save and Continue", "Save & Continue", "Next Step"):
+        assert G.NEXT_RE.search(text) and not G.FINAL_RE.search(text), text
+    for text in ("Submit", "Submit Application", "Send application", "Apply", "Finish", "Continue with LinkedIn",
+                 "Continue with Google", "Review and Apply", "Withdraw application", "Sign in"):
+        assert not (G.NEXT_RE.search(text) and not G.FINAL_RE.search(text)), text
+
+
+def test_more_rules():
+    assert rule("Upload a file (5MB max)", "file") == ("file", "resume")
+    assert rule("Cover letter", "file") == ("file", "cover")
+    assert rule("Electronic signature", "text") == ("skip",)
+    assert rule("Autofill from resume", "file") == ("skip",)
+    assert af.first_match(["Yes - I consent to receiving text messages", "No - I do not consent to receiving text messages"],
+                          af.rule_answer({"label": "Phone", "kind": "choices", "required": False, "key": "k",
+                                          "options": ["Yes - I consent to receiving text messages", "No - I do not consent to receiving text messages"]},
+                                         WHO, ANS, [])[1]).startswith("No")
+    assert af.first_match(["United States Minor Outlying Islands", "United States of America"], rule("Country")[1]) == "United States of America"
+    assert rule("State", "select")[2] == "California" and rule("City", "text") == ("text", "Berkeley")
 
 
 def test_optional_extras_are_skipped():
@@ -62,6 +101,10 @@ def test_option_choices():
     assert af.first_match(["Female", "Male", "I don't wish to answer"], rule("Gender")[1]) == "Male"
     assert af.first_match(["Woman", "Man", "Non-binary"], rule("Gender identity")[1]) == "Man"
     assert af.first_match(["Yes, I am a veteran", "No, I am not a veteran"], rule("Veteran Status")[1]) == "No, I am not a veteran"
+    vets = ["I am a Veteran", "I am not a Veteran, but am a Military Spouse.", "I am not a Veteran.", "I do not wish to self-identify"]
+    assert af.first_match(vets, rule("Please confirm your veteran status:")[1]) == "I am not a Veteran."
+    assert af.first_match(["I identify as one or more protected veterans", "I am not a protected veteran"],
+                          rule("Veteran status")[1]) == "I am not a protected veteran"
     assert af.first_match(["Yes", "No", "I don't wish to answer"], rule("I identify as transgender")[1]) == "I don't wish to answer"
     assert af.first_match(["Yes", "No"], rule("Sexual orientation")[1]) is None   # no decline option: left blank
     assert af.first_match(["Berkeley College", "University of California - Berkeley"], rule("School")[1]) == "University of California - Berkeley"

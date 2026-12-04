@@ -268,6 +268,37 @@ def oracle_apply_url(url: str) -> str:
     return f"https://{parts.hostname}{ORACLE_JOB.match(parts.path).group(1)}/apply/email"
 
 
+def oracle_enter(pg, url: str, acct: dict) -> None:
+    """Open an Oracle posting's apply flow on `pg` and get past the email step (and the emailed code
+    for a returning address). Leaves the page on the application form."""
+    pg.goto(oracle_apply_url(url), wait_until="domcontentloaded", timeout=40_000)
+    pg.wait_for_selector("input[name=primary-email]", timeout=STEP_TIMEOUT)
+    if not is_oracle(pg.url):
+        raise FetchError(f"page left Oracle before the email step ({urlsplit(pg.url).hostname})")
+    pg.fill("input[name=primary-email]", acct["email"])
+    host, requested_at = urlsplit(pg.url).hostname, time.time()
+    # privacy-terms box is visually hidden and cookie banners overlay the button: click in-page
+    terms = pg.locator("input#legal-disclaimer-checkbox")
+    if terms.count() and not terms.first.is_checked():
+        (terms.first.focus(), pg.keyboard.press("Space"))
+    pg.wait_for_timeout(500)
+    pg.locator("button.apply-flow-pagination__button[title=Next], button:has-text('NEXT')").first.evaluate("e => e.click()")
+    pg.wait_for_selector("input[type=file], input#pin-code-1", state="attached", timeout=STEP_TIMEOUT)
+    if pg.locator("input#pin-code-1").count():  # returning address: emailed 6-digit code
+        code = fetch_email_code(requested_at)
+        if not code or len(code) != 6:
+            raise FetchError("site wants an emailed verification code and none could be read")
+        if urlsplit(pg.url).hostname != host:
+            raise FetchError("page changed site while waiting for the code; code not entered")
+        for n, digit in enumerate(code, 1):
+            pg.fill(f"input#pin-code-{n}", digit)
+        pg.locator("button:has-text('VERIFY')").first.evaluate("e => e.click()")
+        try:
+            pg.wait_for_selector("input[type=file]", state="attached", timeout=STEP_TIMEOUT)
+        except Exception:
+            raise FetchError("verification code was not accepted, or the form has no upload step")
+
+
 def oracle_cover_field(url: str, acct: dict) -> str | None:
     """Oracle asks only for an email, then shows the whole form on one page."""
     from playwright.sync_api import sync_playwright  # imported lazily; slow
@@ -276,32 +307,7 @@ def oracle_cover_field(url: str, acct: dict) -> str | None:
             b = p.chromium.launch(headless=True)
             try:
                 pg = b.new_context(user_agent=UA, locale="en-US", viewport={"width": 1280, "height": 1000}).new_page()
-                pg.goto(oracle_apply_url(url), wait_until="domcontentloaded", timeout=40_000)
-                pg.wait_for_selector("input[name=primary-email]", timeout=STEP_TIMEOUT)
-                if not is_oracle(pg.url):
-                    raise FetchError(f"page left Oracle before the email step ({urlsplit(pg.url).hostname})")
-                pg.fill("input[name=primary-email]", acct["email"])
-                host, requested_at = urlsplit(pg.url).hostname, time.time()
-                # privacy-terms box is visually hidden and cookie banners overlay the button: click in-page
-                terms = pg.locator("input#legal-disclaimer-checkbox")
-                if terms.count() and not terms.first.is_checked():
-                    (terms.first.focus(), pg.keyboard.press("Space"))
-                pg.wait_for_timeout(500)
-                pg.locator("button.apply-flow-pagination__button[title=Next], button:has-text('NEXT')").first.evaluate("e => e.click()")
-                pg.wait_for_selector("input[type=file], input#pin-code-1", state="attached", timeout=STEP_TIMEOUT)
-                if pg.locator("input#pin-code-1").count():  # returning address: emailed 6-digit code
-                    code = fetch_email_code(requested_at)
-                    if not code or len(code) != 6:
-                        raise FetchError("site wants an emailed verification code and none could be read")
-                    if urlsplit(pg.url).hostname != host:
-                        raise FetchError("page changed site while waiting for the code; code not entered")
-                    for n, digit in enumerate(code, 1):
-                        pg.fill(f"input#pin-code-{n}", digit)
-                    pg.locator("button:has-text('VERIFY')").first.evaluate("e => e.click()")
-                    try:
-                        pg.wait_for_selector("input[type=file]", state="attached", timeout=STEP_TIMEOUT)
-                    except Exception:
-                        raise FetchError("verification code was not accepted, or the form has no upload step")
+                oracle_enter(pg, url, acct)
                 pg.wait_for_timeout(2000)
                 text = pg.inner_text("body")
             finally:
