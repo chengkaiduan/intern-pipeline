@@ -83,3 +83,18 @@ def test_email_line():
     done = {"application": {"status": "filled", "filled": [1, 2], "blank": [{"label": "Zip Code", "required": True}]}}
     assert "still needs: Zip Code" in email_build.application_line(done) and "Not submitted" in email_build.application_line(done)
     assert email_build.application_line({}) == ""
+
+
+class FakePage:
+    def __init__(self, url):
+        self.url = url
+
+
+def test_nothing_is_typed_once_the_page_leaves_the_site():
+    af.require_site(FakePage("https://jobs.lever.co/acme/x/apply"), "lever")
+    for url in ("https://evil.example/apply", "http://jobs.lever.co/acme/x/apply", "https://job-boards.greenhouse.io/a/jobs/1"):
+        try:
+            af.require_site(FakePage(url), "lever")
+        except af.FillError:
+            continue
+        raise AssertionError(url)

@@ -402,6 +402,30 @@ def set_select(page, field: dict, option: str, typed: str | None) -> bool:
     return option.split(",")[0].strip().lower() in selected_text(page, key).lower()
 
 
+def wait_for_resume_parse(page):
+    """Lever reads the uploaded resume and then overwrites the contact fields; fill only after that."""
+    page.wait_for_timeout(1200)
+    try:
+        page.wait_for_function("() => !/Analyzing resume/i.test(document.body.innerText)", timeout=30000)
+    except Exception:  # noqa: BLE001  still parsing after 30s: carry on, the final check reports wiped fields
+        pass
+    page.wait_for_timeout(500)
+
+
+def type_location(page, key: str, place: str):
+    """Lever's location box only keeps a value picked from its suggestion list."""
+    box = by_id(page, key)
+    box.fill("")
+    box.press_sequentially(place.split(",")[0], delay=40)
+    hit = page.locator(".dropdown-location .dropdown-results div, .dropdown-results div").filter(
+        has_text=re.compile(rf"^{re.escape(place.split(',')[0])}, (CA|GA|California|Georgia)"))
+    try:
+        hit.first.wait_for(state="visible", timeout=5000)
+        hit.first.click()
+    except Exception:  # noqa: BLE001  no suggestion list: keep the plain text
+        box.fill(place)
+
+
 def check_choice(page, ref: str):
     """Tick a radio/checkbox. Styled inputs sometimes ignore a synthetic pointer click, so fall back
     to the element's own click() and confirm the state either way."""
@@ -414,9 +438,17 @@ def check_choice(page, ref: str):
         raise FillError("choice did not stay selected")
 
 
-def fill_form(page, pick: dict, cfg: dict, files: dict, ctx: dict) -> dict:
+def require_site(page, kind: str):
+    """Personal data is only typed into a page that is still on the expected application site."""
+    parts = urlsplit(page.url)
+    if parts.scheme != "https" or parts.hostname not in SITES[kind]["hosts"]:
+        raise FillError(f"page is no longer on the {kind} site ({parts.hostname}); nothing typed")
+
+
+def fill_form(page, kind: str, pick: dict, cfg: dict, files: dict, ctx: dict) -> dict:
     who, ans = ctx["who"], cfg["application_answers"]
-    fields = page.evaluate(SITES[site(page.url) or "greenhouse"]["inventory"])
+    require_site(page, kind)
+    fields = page.evaluate(SITES[kind]["inventory"])
     if not any(re.search(r"\bname\b", f["label"], re.I) for f in fields):
         raise FillError("no application form found on the page")
 
@@ -448,9 +480,12 @@ def fill_form(page, pick: dict, cfg: dict, files: dict, ctx: dict) -> dict:
         if v is not None:
             plan[f["key"]] = ("option", v, None) if f["kind"] != "text" and f["kind"] != "textarea" else ("text", v)
 
-    filled, blank = [], []
+    require_site(page, kind)      # the model step takes a while; the tab must not have moved meanwhile
+    filled, blank, typed = [], [], []
     for f in fields:
         key, step = f["key"], plan.get(f["key"])
+        if urlsplit(page.url).hostname not in SITES[kind]["hosts"]:
+            raise FillError("page left the application site while filling; stopped")
         label = key if f["kind"] == "file" else (f["label"] or key)
         done, shown = False, ""
         try:
@@ -460,10 +495,15 @@ def fill_form(page, pick: dict, cfg: dict, files: dict, ctx: dict) -> dict:
                 path = files.get(step[1])
                 if path:
                     by_id(page, key).set_input_files(path)
+                    wait_for_resume_parse(page)
                     done, shown = True, Path(path).name
             elif step[0] == "text":
-                by_id(page, key).fill(step[1])
+                if 'name="location"' in key:
+                    type_location(page, key, step[1])
+                else:
+                    by_id(page, key).fill(step[1])
                 done, shown = True, step[1]
+                typed.append((f, label))
             elif step[0] == "pick":       # search-as-you-type dropdown
                 opts = read_options(page, key, step[2])
                 choice = first_match(opts, step[1])
@@ -490,6 +530,12 @@ def fill_form(page, pick: dict, cfg: dict, files: dict, ctx: dict) -> dict:
             filled.append({"label": label, "value": shown, "by": "model" if f in askable else "rule"})
         elif f["required"] or (step is not None and step[0] != "skip") or f in askable:
             blank.append({"label": label, "required": bool(f["required"]), **({"why": shown} if shown else {})})
+    # some sites re-render after parsing the resume and wipe what was typed: confirm text survived
+    page.wait_for_timeout(800)
+    for f, label in typed:
+        if not by_id(page, f["key"]).input_value().strip():
+            filled[:] = [x for x in filled if x["label"] != label]
+            blank.append({"label": label, "required": bool(f["required"]), "why": "the form cleared this field"})
     return {"filled": filled, "blank": blank, "note": note}
 
 
@@ -528,7 +574,7 @@ def fill_one(context, pick: dict, cfg: dict) -> dict:
             page.close()
             raise FillError("posting is closed or has no application form")
     page.wait_for_timeout(1500)
-    report = fill_form(page, pick, cfg, files, ctx)
+    report = fill_form(page, site(url), pick, cfg, files, ctx)
     report.update(status="filled", url=url, at=int(time.time()))
     (job_dir / "application.json").write_text(json.dumps(report, indent=1, ensure_ascii=False))
     page.evaluate("window.scrollTo(0, 0)")
