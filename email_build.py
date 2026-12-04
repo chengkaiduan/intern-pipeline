@@ -12,11 +12,21 @@ from pathlib import Path
 def application_line(x: dict) -> str:
     """One line on the pre-filled application form, if apply_fill.py touched this pick."""
     a = x.get("application") or {}
-    if a.get("status") == "filled":
-        need = [b["label"] for b in a.get("blank", []) if b.get("required")]
-        tail = f"; still needs: {'; '.join(l[:40] for l in need[:4])}" if need else "; ready to review"
-        return f"application form filled in the pipeline Chrome window ({len(a.get('filled', []))} fields){tail}. Not submitted."
-    if a.get("status") == "failed":
+    st = a.get("status")
+    need = [b["label"] for b in a.get("blank", []) if b.get("required")]
+    pages = f" across {a['pages']} pages" if (a.get("pages") or 1) > 1 else ""
+    if st == "filled":
+        tail = f"; you still fill: {'; '.join(l[:40] for l in need[:4])}" if need else "; ready to review"
+        stop = f", stopped at '{a['final_button']}'" if a.get("final_button") else ""
+        return (f"application form filled in the pipeline Chrome window ({len(a.get('filled', []))} fields{pages}{stop}){tail}. "
+                "Not submitted.")
+    if st == "partial":
+        tail = f"; still needs: {'; '.join(l[:40] for l in need[:4])}" if need else ""
+        return (f"application partly filled ({len(a.get('filled', []))} fields{pages}); {a.get('stopped', '')[:110]}{tail}. "
+                "Tab left open. Not submitted.")
+    if st == "blocked":
+        return f"application not filled: {a.get('reason', '')[:140]}"
+    if st == "failed":
         return f"application form not filled: {a.get('error', '')[:90]}"
     return ""
 

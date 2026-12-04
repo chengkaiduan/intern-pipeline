@@ -50,8 +50,14 @@ LEVER_HOSTS = ("jobs.lever.co", "jobs.eu.lever.co")
 ASHBY = re.compile(r"^/(?P<co>[^/]+)/(?P<job>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(/application)?/?$")
 ASHBY_HOSTS = ("jobs.ashbyhq.com",)
 GUARDED = re.compile(r"(^|\.)(smartrecruiters\.com|icims\.com)$")
+# Application platforms a career page may hand over to. The generic route types personal data only
+# into the posting's own company domain or one of these.
+KNOWN_ATS = re.compile(r"(^|\.)(successfactors\.(com|eu)|sapsf\.(com|eu)|taleo\.net|jobvite\.com|ultipro\.com|ukg\.net|"
+                       r"eightfold\.ai|bamboohr\.com|rippling\.com|applytojob\.com|avature\.net|phenompeople\.com|"
+                       r"paylocity\.com|adp\.com|workable\.com|breezy\.hr|recruitee\.com|dayforcehcm\.com|jazzhr\.com|"
+                       r"teamtailor\.com|pinpointhq\.com|gem\.com|dover\.com|paradox\.ai|brassring\.com|oraclecloud\.com)$")
 MAX_PAGES = 10
-PER_APPLICATION_S = 25 * 60
+PER_APPLICATION_S = 40 * 60
 TABS_FILE = ROOT / "state" / "apply_tabs.json"
 SUBMIT_WORDS = re.compile(r"submit|apply|send application", re.I)
 SOURCE_PATTERNS = [r"^LinkedIn", r"job board", r"social media", r"internet|online|website", r"^Other"]
@@ -107,6 +113,18 @@ def form_url(url: str) -> str:
         m = ASHBY.match(parts.path)
         return f"https://{parts.hostname}/{m['co']}/{m['job']}/application"
     raise FillError(f"not a supported application URL: {url[:80]}")
+
+
+def registrable(host: str) -> str:
+    """example.co.uk -> example.co.uk, jobs.example.com -> example.com (good enough for career sites)."""
+    parts = (host or "").lower().split(".")
+    return ".".join(parts[-3:]) if len(parts) >= 3 and parts[-2] in ("co", "com", "org", "ac", "gov") and len(parts[-1]) == 2 \
+        else ".".join(parts[-2:])
+
+
+def trusted_host(host: str, posting_url: str) -> bool:
+    host = (host or "").lower()
+    return registrable(host) == registrable(urlsplit(posting_url).hostname or "") or bool(KNOWN_ATS.search(host))
 
 
 def embedded_greenhouse_url(url: str) -> str | None:
@@ -358,7 +376,7 @@ def rule_answer(field: dict, who: dict, ans: dict, job_locations: list[str]):
     if kind == "file":
         return ("file", "cover") if has(r"cover") or field["key"] == "cover_letter" else \
                ("file", "resume") if has(r"resume|\bcv\b|attach|upload|drop|^file|document") or field["key"] == "resume" else None
-    if has(r"signature|sign here|type your (full )?name to sign"):
+    if has(r"signature|sign here|type your (full )?name to sign") or re.search(r"signature|attestation", field.get("context") or "", re.I):
         return ("skip",)           # signing is the candidate's act: always left for review
     if has(r"text messages?|\bsms\b|texting") or \
             (kind == "choices" and re.search(r"text messages?|\bsms\b", " ".join(field.get("options") or []), re.I)):
@@ -376,7 +394,10 @@ def rule_answer(field: dict, who: dict, ans: dict, job_locations: list[str]):
         return ("text", time.strftime("%m/%d/%Y")) if field.get("input_type") != "date" else ("text", time.strftime("%Y-%m-%d"))
     if has(r"^state\b|state/province|^province|^region\b|state of residence"):
         st = city.split(",")[1].strip() if "," in city else ""
-        return ("pick", [rf"^{re.escape(st)}$", rf"^{re.escape(st)}\b"], st) if kind == "select" else \
+        ab = {"California": "CA", "Georgia": "GA"}.get(st, st)
+        if kind == "select":
+            return ("pick", [rf"^{re.escape(st)}$", rf"^{re.escape(ab)}$", rf"^{re.escape(st)}\b"], st)
+        return ("pick", [rf"^{re.escape(st)}$", rf"^{re.escape(ab)}$", rf"^{re.escape(st)}\b"], None) if kind != "text" else \
                ("pick", [rf"^{re.escape(st)}$", rf"^{re.escape(st)}\b"], None) if kind != "text" else ("text", st)
     if has(r"^city\b") and not has(r"location"):
         return ("text", city.split(",")[0]) if kind == "text" else ("pick", [rf"^{re.escape(city.split(',')[0])}\b"], city.split(",")[0])
@@ -399,7 +420,10 @@ def rule_answer(field: dict, who: dict, ans: dict, job_locations: list[str]):
     if has(r"github"):
         return ("text", who["github"]) if who.get("github") else ("skip",)
     if has(r"\bzip\b|postal code|postcode"):
-        return ("text", ans["zip"]) if ans.get("zip") and "berkeley" in city.lower() else None
+        if not (ans.get("zip") and "berkeley" in city.lower()):
+            return None
+        z = ans["zip"]
+        return ("pick", [rf"^{z}\b.*Berkeley", rf"^{z}\b"], z) if kind == "select" else ("text", z)
     if has(r"^(street )?address( line)? ?1?$|^street address"):
         return ("text", ans["street"]) if ans.get("street") and "berkeley" in city.lower() else None
     if has(r"^country"):
@@ -438,7 +462,12 @@ def rule_answer(field: dict, who: dict, ans: dict, job_locations: list[str]):
         return ("pick", [r"^(Male|Man)\b", r"\b(Male|Man)\b"], None)
     if has(r"hispanic|latin"):
         return ("pick", [r"^No\b", r"not hispanic"], None)
-    if has(r"\brace\b|ethnic"):
+    opts_text = " ".join(field.get("options") or [])
+    if has(r"ethnic|hispanic|latin") and len(field.get("options") or []) == 1 and re.match(r"^I am Hispanic", opts_text, re.I):
+        return ("skip",)                         # a lone "I am Hispanic or Latino" box: correct answer is to leave it unticked
+    if has(r"ethnic") and re.search(r"hispanic", opts_text, re.I) and not re.search(r"asian", opts_text, re.I):
+        return ("pick", [r"^Not Hispanic", r"not hispanic", r"^No\b"], None)
+    if has(r"\braces?\b|ethnic"):
         return ("pick", [r"^East Asian", r"^Asian(?!.*(Indian|South))", r"Asian"], None)
     if has(r"veteran"):
         return ("pick", [r"^(No,? )?I am not a (protected )?veteran\.?$", r"^(No,? )?I am not a (protected )?veteran(?!.*\b(but|spouse|however)\b)",
@@ -686,13 +715,17 @@ def blankish(v: str) -> bool:
 
 def fill_generic_page(page, hosts, pick: dict, cfg: dict, files: dict, ctx: dict, used_files: set) -> dict:
     """Country first (choosing it redraws address fields on many sites), then the whole page."""
-    first = [f for f in G.inventory(page) if re.match(r"country\b", f["label"], re.I) and f["kind"] in ("select", "native_select")]
     early = {"filled": [], "blank": [], "note": ""}
-    if first:
-        early = _fill_fields(page, first, hosts, pick, cfg, files, ctx, used_files, ask=False)
-        page.wait_for_timeout(2000)
+    for pat in (r"country\b", r"(zip|postal) ?code"):     # each of these redraws or auto-fills the fields after it
+        first = [f for f in G.inventory(page) if re.match(pat, f["label"], re.I) and f["kind"] in ("select", "native_select")
+                 and f["label"] not in {x["label"] for x in early["filled"]}]
+        if first:
+            got = _fill_fields(page, first, hosts, pick, cfg, files, ctx, used_files, ask=False)
+            early = {"filled": early["filled"] + got["filled"], "blank": early["blank"] + got["blank"], "note": ""}
+            page.wait_for_timeout(2000)
     rest = _fill_fields(page, G.inventory(page), hosts, pick, cfg, files, ctx, used_files, ask=True,
                         skip_labels={x["label"] for x in early["filled"]})
+    early["blank"] = [b for b in early["blank"] if b["label"] not in {x["label"] for x in rest["filled"]}]
     return {"filled": early["filled"] + rest["filled"], "blank": early["blank"] + rest["blank"],
             "note": rest["note"]}
 
@@ -955,6 +988,8 @@ def enter_generic(page, url: str) -> tuple[str, str | set]:
     Returns ("route", url) when it lands on a site with its own route, else ("form", hosts)."""
     page.goto(url, wait_until="domcontentloaded", timeout=45000)
     settle(page, 3000)
+    if urlsplit(url).path.strip("/") and not urlsplit(page.url).path.strip("/"):
+        raise Blocked(f"posting link now goes to the {urlsplit(page.url).hostname} home page; the job is probably closed")
     for _hop in range(3):
         kind = site(page.url)
         if kind in ("greenhouse", "lever", "ashby", "workday", "oracle"):
@@ -966,7 +1001,10 @@ def enter_generic(page, url: str) -> tuple[str, str | set]:
         fields = G.inventory(page)
         if sum(1 for f in fields if f["kind"] != "choices") >= 3 and \
                 any(re.search(r"name|e-?mail", f["label"], re.I) for f in fields):
-            return "form", {urlsplit(page.url).hostname}
+            host = urlsplit(page.url).hostname
+            if not trusted_host(host, url):
+                raise Blocked(f"the form is on {host}, which is neither the company's own site nor a known application platform; not filled")
+            return "form", {host}
         frame = page.locator("iframe[src*='greenhouse.io'], iframe[src*='lever.co'], iframe[src*='ashbyhq.com']")
         if frame.count():
             return "route", frame.first.get_attribute("src")
@@ -981,6 +1019,9 @@ def enter_generic(page, url: str) -> tuple[str, str | set]:
         else:
             el.click()
         settle(page, 3000)
+        if not urlsplit(page.url).path.strip("/"):
+            raise Blocked(f"the Apply button on {urlsplit(page.url).hostname} goes back to its home page; "
+                          "the site probably needs a candidate account (sign in there once, then it can be filled)")
     raise Blocked(f"could not reach an application form from {urlsplit(url).hostname}")
 
 
@@ -1006,8 +1047,10 @@ def prepare(pick: dict, cfg: dict) -> tuple[dict, dict]:
     jd = Path(pick["jd_path"]).read_text(errors="replace") if pick.get("jd_path") and Path(pick["jd_path"]).is_file() else ""
     resume_txt = (job_dir / "resume.txt").read_text(errors="replace") if (job_dir / "resume.txt").is_file() else ""
     who = candidate(cfg)
+    # demographic answers are typed by fixed rules only; the model never sees them
+    facts = {k: v for k, v in cfg["application_answers"].items() if k not in ("gender", "race", "veteran", "disability")}
     ctx = {"who": who, "company": pick.get("company", ""), "title": pick.get("title", ""), "jd": jd, "resume": resume_txt,
-           "facts": {**cfg["application_answers"], "name": f"{who['first']} {who['last']}", "linkedin": who["linkedin"], "github": who["github"]}}
+           "facts": {**facts, "name": f"{who['first']} {who['last']}", "linkedin": who["linkedin"], "github": who["github"]}}
     return files, ctx
 
 

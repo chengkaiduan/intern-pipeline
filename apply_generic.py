@@ -50,6 +50,15 @@ INVENTORY_JS = r"""() => {
       /captcha|honeypot|^iti-|search-input/i.test((e.name || '') + ' ' + (e.id || '')) ||
       e.closest('.iti__dropdown-content, [aria-hidden=true], header, nav, footer, [id*=cookie i], [class*=cookie i]') ||
       (e.type !== 'file' && !shown(e));
+  const section = e => {      // the heading of the nearest enclosing section ("E-Signature", "Address", ...)
+    let c = e;
+    for (let i = 0; i < 12 && c; i++) {
+      c = c.parentElement; if (!c) break;
+      const h = c.querySelector(':scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > legend, :scope > [class*=title i], :scope > [class*=header i]');
+      if (h && h.innerText.trim()) return clean(h.innerText.split('\n')[0]).slice(0, 80);
+    }
+    return '';
+  };
   const out = [];
   const groups = new Map();
   for (const e of root.querySelectorAll('input, textarea, select, button[aria-haspopup=listbox], button[aria-pressed], button[class*=_option_]')) {
@@ -61,7 +70,7 @@ INVENTORY_JS = r"""() => {
       const optLabel = clean(e.tagName === 'BUTTON' ? e.innerText : own(e) || e.value);
       if (!g) {
         const q = clean(heading(c));
-        g = {key: ref(c || e), kind: 'choices', multi: e.type === 'checkbox', required: false,
+        g = {key: ref(c || e), kind: 'choices', multi: e.type === 'checkbox', required: false, context: section(e),
              label: q && q !== optLabel ? q : '', options: [], ids: [], buttons: e.tagName === 'BUTTON'};
         groups.set(gkey, g); out.push(g);
       }
@@ -82,7 +91,7 @@ INVENTORY_JS = r"""() => {
                              .map(x => clean(x.innerText)).filter(Boolean).join('; ') : '';
     const f = {key: ref(e), kind, required: required(e, c, label + ' ' + (e.placeholder || '')), label, options: [],
                value: e.tagName === 'BUTTON' ? clean(e.innerText) : (picked || e.value || ''), input_type: e.type || '',
-               placeholder: e.placeholder || ''};
+               placeholder: e.placeholder || '', context: section(e)};
     if (kind === 'native_select') {
       f.options = [...e.options].map(o => clean(o.text)).filter(t => t && !/^(select|choose|--|please select)/i.test(t));
       f.value = e.selectedIndex > 0 ? clean(e.options[e.selectedIndex].text) : '';
@@ -98,8 +107,8 @@ OPTIONS_JS = r"""(key) => {
   const ids = e ? [e.getAttribute('aria-controls'), e.getAttribute('aria-owns'),
                    ...[...e.querySelectorAll('[aria-controls]')].map(x => x.getAttribute('aria-controls'))].filter(Boolean) : [];
   let pool = [];
-  for (const id of ids) { const lb = document.getElementById(id); if (lb) pool.push(...lb.querySelectorAll('[role=option], li')); }
-  if (!pool.length) pool = [...document.querySelectorAll('[role=option], [role=listbox] li, [data-automation-id=promptOption]')];
+  for (const id of ids) { const lb = document.getElementById(id); if (lb) pool.push(...lb.querySelectorAll('[role=option], [role=gridcell], li')); }
+  if (!pool.length) pool = [...document.querySelectorAll('[role=option], [role=listbox] li, [role=grid] [role=gridcell], [data-automation-id=promptOption]')];
   const shown = x => !!(x.offsetParent || x.getClientRects().length);
   let n = window.__apfO || 0;
   const out = [];
@@ -138,10 +147,10 @@ def open_select(page, key: str, typed: str | None = None) -> list[tuple[str, str
             pass
         page.keyboard.type(typed, delay=30)
     opts = []
-    for _ in range(12 if typed else 6):
+    for _ in range(16 if typed else 6):          # typed searches: wait for results that contain the text
         page.wait_for_timeout(350)
         opts = visible_options(page, key)
-        if opts:
+        if opts and (not typed or any(typed.lower() in t.lower() for t, _ in opts)):
             break
     if typed and not any(typed.lower() in t.lower() for t, _ in opts):   # Workday-style boxes search on Enter
         page.keyboard.press("Enter")

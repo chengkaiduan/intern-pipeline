@@ -128,7 +128,7 @@ def test_model_answers_must_fit_the_form():
 
 def test_email_line():
     done = {"application": {"status": "filled", "filled": [1, 2], "blank": [{"label": "Zip Code", "required": True}]}}
-    assert "still needs: Zip Code" in email_build.application_line(done) and "Not submitted" in email_build.application_line(done)
+    assert "you still fill: Zip Code" in email_build.application_line(done) and "Not submitted" in email_build.application_line(done)
     assert email_build.application_line({}) == ""
 
 
@@ -145,3 +145,33 @@ def test_nothing_is_typed_once_the_page_leaves_the_site():
         except af.FillError:
             continue
         raise AssertionError(url)
+
+
+def test_generic_route_only_trusts_company_or_known_platforms():
+    post = "https://careers.acme.com/job/123"
+    assert af.trusted_host("jobs.acme.com", post) and af.trusted_host("career8.successfactors.com", post)
+    assert not af.trusted_host("acme.com.evil.io", post) and not af.trusted_host("forms.example.net", post)
+    assert af.registrable("jobs.acme.co.uk") == "acme.co.uk" and af.registrable("a.b.acme.com") == "acme.com"
+
+
+def test_signature_sections_are_never_signed():
+    f = {"label": "Full Name", "kind": "text", "required": True, "key": "k", "context": "E-Signature"}
+    assert af.rule_answer(f, WHO, ANS, []) == ("skip",)
+    assert rule("Full Name", "text") == ("text", "Alex Rivera")
+    assert af.rule_answer({"label": "Ethnicity", "kind": "choices", "required": False, "key": "k",
+                           "options": ["I am Hispanic or Latino."]}, WHO, ANS, []) == ("skip",)
+    races = af.rule_answer({"label": "Select the races you identify with.", "kind": "choices", "required": False, "key": "k",
+                            "options": ["White", "Asian"]}, WHO, ANS, [])
+    assert af.first_match(["White", "Asian"], races[1]) == "Asian"
+
+
+def test_email_lines_for_every_status():
+    import email_build as eb
+    assert "stopped at 'Submit'" in eb.application_line({"application": {"status": "filled", "filled": [1, 2], "pages": 5,
+                                                                           "final_button": "Submit", "blank": []}})
+    assert "you still fill: Full Name" in eb.application_line({"application": {"status": "filled", "filled": [1], "blank": [
+        {"label": "Full Name", "required": True}]}})
+    line = eb.application_line({"application": {"status": "partial", "filled": [1], "pages": 2, "stopped": "page 2 has required fields left",
+                                                "blank": [{"label": "Salary", "required": True}]}})
+    assert "partly filled" in line and "Salary" in line and "Not submitted" in line
+    assert "posting is closed" in eb.application_line({"application": {"status": "blocked", "reason": "posting is closed"}})

@@ -110,7 +110,7 @@ fi
 
 # 4b. pre-fill application forms in a separate Chrome window; never submits (never fatal)
 if [ "$NPICK" -gt 0 ] && [ "$(setting apply_fill)" = "True" ]; then
-  with_timeout 3600 python3 apply_fill.py --picks "$RUN/picks.json" >>"$LOG" 2>&1 || log "apply_fill exited $? (continuing)"
+  with_timeout 10800 python3 apply_fill.py --picks "$RUN/picks.json" >>"$LOG" 2>&1 || log "apply_fill exited $? (continuing)"
 fi
 
 # 5. desktop folder, drive upload, sheet (never fatal)

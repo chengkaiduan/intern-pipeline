@@ -272,7 +272,14 @@ def oracle_enter(pg, url: str, acct: dict) -> None:
     """Open an Oracle posting's apply flow on `pg` and get past the email step (and the emailed code
     for a returning address). Leaves the page on the application form."""
     pg.goto(oracle_apply_url(url), wait_until="domcontentloaded", timeout=40_000)
-    pg.wait_for_selector("input[name=primary-email]", timeout=STEP_TIMEOUT)
+    try:
+        pg.wait_for_function("() => document.querySelector('input[name=primary-email]') || "
+                             "/no longer available|job (is|has been) (closed|filled)/i.test(document.body.innerText)",
+                             timeout=STEP_TIMEOUT)
+    except Exception:
+        raise FetchError("the apply page never showed the email step")
+    if not pg.locator("input[name=primary-email]").count():
+        raise FetchError("posting is closed (the site says the job is no longer available)")
     if not is_oracle(pg.url):
         raise FetchError(f"page left Oracle before the email step ({urlsplit(pg.url).hostname})")
     pg.fill("input[name=primary-email]", acct["email"])
@@ -293,8 +300,9 @@ def oracle_enter(pg, url: str, acct: dict) -> None:
         for n, digit in enumerate(code, 1):
             pg.fill(f"input#pin-code-{n}", digit)
         pg.locator("button:has-text('VERIFY')").first.evaluate("e => e.click()")
-        try:
-            pg.wait_for_selector("input[type=file]", state="attached", timeout=STEP_TIMEOUT)
+        try:   # returning candidates get a multi-section form whose upload step comes later
+            pg.wait_for_function("() => /\\/apply\\/section\\//.test(location.pathname) || document.querySelector('input[type=file]')",
+                                 timeout=STEP_TIMEOUT)
         except Exception:
             raise FetchError("verification code was not accepted, or the form has no upload step")
 
