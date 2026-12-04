@@ -23,6 +23,20 @@ def test_only_real_greenhouse_hosts_are_supported():
     assert af.form_url("https://boards.greenhouse.io/acme/jobs/123?gh_src=x#app") == "https://boards.greenhouse.io/acme/jobs/123"
 
 
+def test_lever_urls():
+    job = "6bd01d1f-bad6-45f3-984a-4ec2eefa6b72"
+    assert af.site(f"https://jobs.lever.co/tri/{job}") == "lever" and af.site(f"https://jobs.lever.co/tri/{job}/apply") == "lever"
+    assert af.form_url(f"https://jobs.lever.co/tri/{job}?lever-source=x") == f"https://jobs.lever.co/tri/{job}/apply"
+    for bad in (f"https://jobs.lever.co.evil.com/tri/{job}", f"https://jobs.lever.co/tri/{job}/apply/../../x", "https://jobs.lever.co/tri/not-a-job"):
+        assert af.site(bad) is None, bad
+
+
+def test_optional_extras_are_skipped():
+    for label in ("Current company", "Twitter URL", "Portfolio URL", "Other website"):
+        assert rule(label, "text", required=False) == ("skip",)
+    assert rule("Resume/CV", "file", key='css:[name="resume"]') == ("file", "resume")
+
+
 def test_standard_questions():
     assert rule("First Name", "text") == ("text", "Alex")
     assert rule("Are you legally authorized to work in the country where you are applying?")[1] == [r"^Yes"]

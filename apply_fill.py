@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fill application forms for tonight's picks and leave them open for review. Never submits.
 
-For every pick with a finished resume whose posting is on a supported site (Greenhouse for now),
+For every pick with a finished resume whose posting is on a supported site (Greenhouse, Lever),
 open the form in a dedicated Chrome window (its own profile, separate from your everyday Chrome),
 fill it from profile.yaml `application_answers` + the masterdoc, attach the tailored resume (and
 cover letter when one was written), and leave the tab open on the filled form. You read it and
@@ -35,6 +35,8 @@ CHROME_PORT = 9333
 CHROME_PROFILE = Path.home() / ".intern-pipeline" / "apply-chrome"
 GREENHOUSE = re.compile(r"/(?P<board>[A-Za-z0-9_-]+)/jobs/(?P<job>\d+)/?$")
 GREENHOUSE_HOSTS = ("job-boards.greenhouse.io", "boards.greenhouse.io", "job-boards.eu.greenhouse.io")
+LEVER = re.compile(r"^/(?P<co>[A-Za-z0-9_.-]+)/(?P<job>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(/apply)?/?$")
+LEVER_HOSTS = ("jobs.lever.co",)
 SUBMIT_WORDS = re.compile(r"submit|apply|send application", re.I)
 DECLINE = [r"decline|prefer not|don.?t wish|do not wish|choose not|not to (say|answer|disclose|identify)"]
 
@@ -47,18 +49,25 @@ class FillError(Exception):
 
 def site(url: str) -> str | None:
     parts = urlsplit(url or "")
-    if parts.scheme == "https" and parts.hostname in GREENHOUSE_HOSTS and GREENHOUSE.search(parts.path):
+    if parts.scheme != "https":
+        return None
+    if parts.hostname in GREENHOUSE_HOSTS and GREENHOUSE.search(parts.path):
         return "greenhouse"
+    if parts.hostname in LEVER_HOSTS and LEVER.match(parts.path):
+        return "lever"
     return None
 
 
 def form_url(url: str) -> str:
     """Rebuilt from validated pieces, so no query string or odd path from the feed is followed."""
-    parts = urlsplit(url)
-    m = GREENHOUSE.search(parts.path)
-    if parts.hostname not in GREENHOUSE_HOSTS or not m:
-        raise FillError(f"not a supported application URL: {url[:80]}")
-    return f"https://{parts.hostname}/{m['board']}/jobs/{m['job']}"
+    parts, kind = urlsplit(url), site(url)
+    if kind == "greenhouse":
+        m = GREENHOUSE.search(parts.path)
+        return f"https://{parts.hostname}/{m['board']}/jobs/{m['job']}"
+    if kind == "lever":
+        m = LEVER.match(parts.path)
+        return f"https://{parts.hostname}/{m['co']}/{m['job']}/apply"
+    raise FillError(f"not a supported application URL: {url[:80]}")
 
 
 # ---------- the dedicated Chrome window ----------
@@ -132,8 +141,42 @@ INVENTORY_JS = r"""() => {
 }"""
 
 
+LEVER_INVENTORY_JS = r"""() => {
+  const clean = s => (s || '').replace(/[\u2731*]/g, '').replace(/\s+/g, ' ').trim();
+  const box = e => e.closest('.application-question, .custom-question') || e.closest('li') || e.parentElement;
+  const head = e => { const c = box(e), l = c.querySelector('.application-label, .text');
+                      return l ? l.innerText : c.innerText.split('\n')[0]; };
+  const css = n => 'css:[name="' + n.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"]';
+  const out = [];
+  for (const e of document.querySelectorAll('form input, form textarea, form select')) {
+    if (e.type === 'hidden' || e.disabled || !e.name || /captcha/i.test(e.name)) continue;
+    const required = e.required || /\u2731/.test(head(e));
+    if (e.type === 'checkbox' || e.type === 'radio') {
+      let g = out.find(x => x.kind === 'choices' && x.key === css(e.name));
+      if (!g) { g = {key: css(e.name), kind: 'choices', multi: e.type === 'checkbox', required,
+                     label: clean(head(e)), options: [], ids: []}; out.push(g); }
+      g.options.push(clean(e.closest('label') ? e.closest('label').innerText : e.value));
+      g.ids.push(css(e.name) + '[value="' + e.value.replace(/"/g, '\\"') + '"]');
+      continue;
+    }
+    const kind = e.type === 'file' ? 'file' : e.tagName === 'TEXTAREA' ? 'textarea'
+               : e.tagName === 'SELECT' ? 'native_select' : 'text';
+    const f = {key: css(e.name), kind, required, label: clean(head(e)), options: []};
+    if (kind === 'native_select') f.options = [...e.options].map(o => clean(o.text)).filter(t => t && !/^select/i.test(t));
+    out.push(f);
+  }
+  return out;
+}"""
+
+SITES = {
+    "greenhouse": {"hosts": GREENHOUSE_HOSTS, "inventory": INVENTORY_JS},
+    "lever": {"hosts": LEVER_HOSTS, "inventory": LEVER_INVENTORY_JS},
+}
+
+
 def by_id(page, key: str):
-    return page.locator(f'[id="{key}"]')
+    """A field reference is an element id, or "css:<selector>" on sites whose inputs have no ids."""
+    return page.locator(key[4:]) if key.startswith("css:") else page.locator(f'[id="{key}"]')
 
 
 def open_dropdown(page, key: str, typed: str | None = None):
@@ -212,14 +255,14 @@ def rule_answer(field: dict, who: dict, ans: dict, job_locations: list[str]):
         return re.search(pat, L) is not None
 
     if kind == "file":
-        return ("file", "resume") if has(r"resume|cv") or field["key"] == "resume" else \
+        return ("file", "resume") if has(r"resume|\bcv\b") or field["key"] == "resume" else \
                ("file", "cover") if has(r"cover") or field["key"] == "cover_letter" else None
     if has(r"^(legal )?first name"):
         return ("text", who["first"])
     if has(r"^(legal )?last name"):
         return ("text", who["last"])
-    if has(r"preferred.*name|nickname|pronoun"):
-        return ("skip",)
+    if has(r"preferred.*name|nickname|pronoun|current company|twitter|portfolio|other website"):
+        return ("skip",) if not field["required"] else None
     if has(r"^(full |legal )?name$"):
         return ("text", f"{who['first']} {who['last']}")
     if has(r"^e-?mail"):
@@ -292,6 +335,9 @@ Rules:
 - The resume lists every employer the candidate has had. "Have you worked here before", "are you a
   current or former employee/contractor", "do you have relatives here", non-compete questions: the
   truthful answer is No unless the resume shows otherwise.
+- Citizenship, nationality, country of origin, security clearance, criminal history, export-control
+  status: answer only what the facts state outright. Do not infer nationality from race, name, or
+  residence. If the facts do not settle it, answer null.
 - If the facts do not say, answer null. Demographic questions not covered by the facts: choose the
   option that declines to answer, if there is one, else null.
 - GPA: answer null unless the field is required.
@@ -356,10 +402,22 @@ def set_select(page, field: dict, option: str, typed: str | None) -> bool:
     return option.split(",")[0].strip().lower() in selected_text(page, key).lower()
 
 
+def check_choice(page, ref: str):
+    """Tick a radio/checkbox. Styled inputs sometimes ignore a synthetic pointer click, so fall back
+    to the element's own click() and confirm the state either way."""
+    box = by_id(page, ref)
+    try:
+        box.check(force=True, timeout=5000)
+    except Exception:  # noqa: BLE001
+        box.evaluate("e => e.click()")
+    if not box.is_checked():
+        raise FillError("choice did not stay selected")
+
+
 def fill_form(page, pick: dict, cfg: dict, files: dict, ctx: dict) -> dict:
     who, ans = ctx["who"], cfg["application_answers"]
-    fields = page.evaluate(INVENTORY_JS)
-    if not any(f["key"] == "first_name" or re.search(r"first name", f["label"], re.I) for f in fields):
+    fields = page.evaluate(SITES[site(page.url) or "greenhouse"]["inventory"])
+    if not any(re.search(r"\bname\b", f["label"], re.I) for f in fields):
         raise FillError("no application form found on the page")
 
     plan, unknown = {}, []
@@ -417,7 +475,7 @@ def fill_form(page, pick: dict, cfg: dict, files: dict, ctx: dict) -> dict:
             elif step[0] == "option":
                 if f["kind"] == "choices":
                     for o in (step[1] if isinstance(step[1], list) else [step[1]]):
-                        by_id(page, f["ids"][f["options"].index(o)]).check(force=True)
+                        check_choice(page, f["ids"][f["options"].index(o)])
                     done, shown = True, "; ".join(step[1]) if isinstance(step[1], list) else step[1]
                 elif f["kind"] == "native_select":
                     by_id(page, key).select_option(label=step[1])
@@ -460,11 +518,15 @@ def fill_one(context, pick: dict, cfg: dict) -> dict:
 
     page = background_tab(context)
     page.goto(url, wait_until="domcontentloaded", timeout=45000)
-    if urlsplit(page.url).hostname not in GREENHOUSE_HOSTS:
-        host = urlsplit(page.url).hostname
+    landed = urlsplit(page.url)
+    if landed.hostname not in SITES[site(url)]["hosts"]:
         page.close()
-        raise FillError(f"posting redirected off Greenhouse ({host}); not filled")
-    page.wait_for_selector("form", timeout=20000)
+        raise FillError(f"posting redirected to another site ({landed.hostname}); not filled")
+    if "error=true" in landed.query or not page.locator("form input[type=file], form input[name=name], form #first_name").count():
+        page.wait_for_timeout(4000)
+        if not page.locator("form input").count() or "error=true" in urlsplit(page.url).query:
+            page.close()
+            raise FillError("posting is closed or has no application form")
     page.wait_for_timeout(1500)
     report = fill_form(page, pick, cfg, files, ctx)
     report.update(status="filled", url=url, at=int(time.time()))
