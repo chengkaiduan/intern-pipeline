@@ -261,6 +261,8 @@ def rule_answer(field: dict, who: dict, ans: dict, job_locations: list[str]):
         return ("text", who["first"])
     if has(r"^(legal )?last name"):
         return ("text", who["last"])
+    if has(r"current (company|employer)") and not field["required"]:
+        return ("clear",)          # sites prefill this from the resume; the candidate has no current employer
     if has(r"preferred.*name|nickname|pronoun|current company|twitter|portfolio|other website"):
         return ("skip",) if not field["required"] else None
     if has(r"^(full |legal )?name$"):
@@ -273,6 +275,10 @@ def rule_answer(field: dict, who: dict, ans: dict, job_locations: list[str]):
         return ("text", who["linkedin"]) if who.get("linkedin") else ("skip",)
     if has(r"github"):
         return ("text", who["github"]) if who.get("github") else ("skip",)
+    if has(r"\bzip\b|postal code|postcode"):
+        return ("text", ans["zip"]) if ans.get("zip") and "berkeley" in city.lower() else None
+    if has(r"^(street )?address( line)? ?1?$|^street address"):
+        return ("text", ans["street"]) if ans.get("street") and "berkeley" in city.lower() else None
     if has(r"^country"):
         return ("pick", [r"^United States"], "United States")
     if has(r"^location|current location|^city\b|\bcity\b.*\b(live|located|reside)|\(city\)"):
@@ -491,6 +497,8 @@ def fill_form(page, kind: str, pick: dict, cfg: dict, files: dict, ctx: dict) ->
         try:
             if step is None or step[0] == "skip":
                 pass
+            elif step[0] == "clear":
+                by_id(page, key).fill("")
             elif step[0] == "file":
                 path = files.get(step[1])
                 if path:
@@ -528,7 +536,7 @@ def fill_form(page, kind: str, pick: dict, cfg: dict, files: dict, ctx: dict) ->
             done, shown = False, f"error: {type(e).__name__}: {str(e)[:120]}"
         if done:
             filled.append({"label": label, "value": shown, "by": "model" if f in askable else "rule"})
-        elif f["required"] or (step is not None and step[0] != "skip") or f in askable:
+        elif f["required"] or (step is not None and step[0] not in ("skip", "clear")) or f in askable:
             blank.append({"label": label, "required": bool(f["required"]), **({"why": shown} if shown else {})})
     # some sites re-render after parsing the resume and wipe what was typed: confirm text survived
     page.wait_for_timeout(800)

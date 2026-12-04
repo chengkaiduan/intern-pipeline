@@ -7,7 +7,7 @@ import email_build  # noqa: E402
 
 WHO = {"first": "Alex", "last": "Rivera", "email": "a@example.edu", "phone": "5551234567",
        "linkedin": "https://linkedin.com/in/alex", "github": ""}
-ANS = {"location": "Berkeley, California, United States", "location_southeast": "Atlanta, Georgia, United States",
+ANS = {"zip": "94720", "street": "1 Main St", "location": "Berkeley, California, United States", "location_southeast": "Atlanta, Georgia, United States",
        "school": "University of California, Berkeley", "school_start": "August 2025", "graduation": "May 2028", "gpa": "3.4"}
 
 
@@ -32,7 +32,11 @@ def test_lever_urls():
 
 
 def test_optional_extras_are_skipped():
-    for label in ("Current company", "Twitter URL", "Portfolio URL", "Other website"):
+    assert rule("Current company", "text", required=False) == ("clear",)
+    assert rule("Zip Code / Postal Code", "text") == ("text", "94720")
+    assert rule("Zip Code", "text", locs=["Atlanta, GA"]) is None      # only the Berkeley address is on file
+    assert rule("Address", "text") == ("text", "1 Main St") and rule("Email address", "text") != ("text", "1 Main St")
+    for label in ("Twitter URL", "Portfolio URL", "Other website"):
         assert rule(label, "text", required=False) == ("skip",)
     assert rule("Resume/CV", "file", key='css:[name="resume"]') == ("file", "resume")
 
