@@ -2,7 +2,7 @@
 # Nightly internship pipeline. usage: run.sh [--dry] [--max N] [--since-hours H] [--date YYYY-MM-DD]
 #   --dry   scan + fetch + rank only; no tailoring, no sheet, no email, no state change
 #
-# Steps: scan → fetch JDs → rank → tailor loop → desktop folder → drive upload → sheet → email → mark seen.
+# Steps: scan → fetch JDs → rank → tailor loop → pre-fill forms → desktop folder → drive upload → sheet → email → mark seen.
 # Fatal failures (scan / rank / email) POST to alert_webhook (if set). Per-job failures never abort the night.
 
 set -u
@@ -106,6 +106,11 @@ if [ "$NPICK" -gt 0 ]; then
   elif [ "$TRC" -ne 0 ]; then
     log "tailor exited $TRC (continuing)"
   fi
+fi
+
+# 4b. pre-fill application forms in a separate Chrome window; never submits (never fatal)
+if [ "$NPICK" -gt 0 ] && [ "$(setting apply_fill)" = "True" ]; then
+  with_timeout 3600 python3 apply_fill.py --picks "$RUN/picks.json" >>"$LOG" 2>&1 || log "apply_fill exited $? (continuing)"
 fi
 
 # 5. desktop folder, drive upload, sheet (never fatal)

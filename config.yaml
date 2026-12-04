@@ -12,6 +12,7 @@ window_hours_max: 72            # never look back further than this, even after 
 
 max_jobs: 10                    # ranking target; the model may return 60%-140% of this by quality
 cover_letters: true             # write a cover letter when the posting asks for or accepts one
+apply_fill: false                # pre-fill application forms and leave them open for review (needs application_answers in profile.yaml); never submits
 close_cuts: 6                   # near-misses reported so you can tune the ranking rules
 
 resume_dir: resume              # holds masterdoc.yaml, jobs/, the scorer and renderer

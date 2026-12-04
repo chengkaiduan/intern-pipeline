@@ -9,6 +9,18 @@ import sys
 from pathlib import Path
 
 
+def application_line(x: dict) -> str:
+    """One line on the pre-filled application form, if apply_fill.py touched this pick."""
+    a = x.get("application") or {}
+    if a.get("status") == "filled":
+        need = [b["label"] for b in a.get("blank", []) if b.get("required")]
+        tail = f"; still needs: {'; '.join(l[:40] for l in need[:4])}" if need else "; ready to review"
+        return f"application form filled in the pipeline Chrome window ({len(a.get('filled', []))} fields){tail}. Not submitted."
+    if a.get("status") == "failed":
+        return f"application form not filled: {a.get('error', '')[:90]}"
+    return ""
+
+
 def _e(s) -> str:
     return html.escape(str(s if s is not None else ""))
 
@@ -46,6 +58,8 @@ def _pick_row(x: dict) -> str:
         resume = "—"
     if x.get("cover_pdf"):
         resume += f"<br><span style='font-size:12px'>+ cover letter: <code>{_e(Path(x['cover_pdf']).name)}</code></span>"
+    if application_line(x):
+        resume += f"<br><span style='font-size:12px'>{_e(application_line(x))}</span>"
     return (
         "<tr>"
         f"<td><b>{_e(x.get('company'))}</b><br><span style='color:#555'>{_e(loc)}</span></td>"
@@ -114,6 +128,8 @@ def build_text(p: dict) -> str:
             lines.append(f"  resume: {x['drive_url']}")
         if x.get("cover_pdf"):
             lines.append(f"  cover letter: {Path(x['cover_pdf']).name}")
+        if application_line(x):
+            lines.append(f"  {application_line(x)}")
         if x.get("tailor_status") != "ok":
             lines.append(f"  resume failed: {x.get('tailor_error')}")
     if p.get("close_cuts"):

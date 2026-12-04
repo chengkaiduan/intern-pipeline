@@ -37,6 +37,14 @@ SimplifyJobs feed ──▶ scan.py ──▶ fetch_jd.py ──▶ rank.py ─�
 - **email_build.py** renders the digest deterministically; a short `claude -p` call sends it through
   the claude.ai Gmail connector from your own account.
 
+**Pre-filled applications (optional).** With `apply_fill: true` and an `application_answers` block
+in `profile.yaml`, `apply_fill.py` opens each Greenhouse posting in a separate Chrome window (own
+profile under `~/.intern-pipeline/apply-chrome`, automation port bound to localhost), fills the
+form, attaches the tailored resume and cover letter, and leaves the tab open. It never clicks
+Submit; you review and submit. Standard questions are answered by fixed rules, the rest by one
+model call that may only pick from the form's own options or write short text from your facts.
+Required fields it could not answer are listed in the morning email.
+
 ### The resume part on its own
 
 `resume/` is usable without the nightly pipeline. Put a job description in `resume/jobs/<slug>/jd.txt`

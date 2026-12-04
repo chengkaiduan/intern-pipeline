@@ -41,3 +41,24 @@ ranking_rules: |
 #   email: you@example.edu
 #   keychain_service: "intern-pipeline accounts"   # macOS Keychain item holding one password
 #   state: California
+
+# Optional: pre-fill application forms each night (Greenhouse for now). Forms open in a separate
+# Chrome window with its own profile, get filled, and stay open for you to read and submit yourself.
+# Nothing is ever submitted automatically. Questions not covered here go to the model, which may
+# only use these facts and your resume; unanswered required fields are listed in the email.
+apply_fill: false
+# application_answers:
+#   work_authorization: "US citizen. No sponsorship needed."
+#   gender: ""               # leave a demographic answer empty to decline
+#   race: ""
+#   veteran: "Not a veteran"
+#   disability: "No disability"
+#   location: "Springfield, Illinois, United States"
+#   school: "State University"
+#   degree: "Bachelor of Science, Computer Science"
+#   school_start: "August 2025"
+#   graduation: "May 2028"
+#   gpa: ""                  # only entered when a form requires it
+#   earliest_start: "May 2027"
+#   relocate: "Yes"
+#   heard_from: "LinkedIn"
