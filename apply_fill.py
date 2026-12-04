@@ -390,8 +390,13 @@ def rule_answer(field: dict, who: dict, ans: dict, job_locations: list[str]):
     if has(r"autofill|auto-fill|parse your resume|import (from|your) resume"):
         return ("skip",)
     if kind == "file":
-        return ("file", "cover") if has(r"cover") or field["key"] == "cover_letter" else \
-               ("file", "resume") if has(r"resume|\bcv\b|attach|upload|drop|^file|document") or field["key"] == "resume" else None
+        ctx = (field.get("context") or "").lower()
+        if has(r"cover") or field["key"] == "cover_letter" or (re.search(r"cover letter", ctx) and not has(r"resume|\bcv\b")):
+            return ("file", "cover")
+        if has(r"resume|\bcv\b|attach|upload|drop|^file|document|(select|choose|browse|add) (a )?files?|^browse") \
+                or field["key"] == "resume" or re.search(r"resume|\bcv\b", ctx):
+            return ("file", "resume")
+        return None
     if has(r"signature|sign here|type your (full )?name to sign") or re.search(r"signature|attestation", field.get("context") or "", re.I):
         return ("skip",)           # signing is the candidate's act: always left for review
     if has(r"text messages?|\bsms\b|texting") or \
@@ -495,6 +500,8 @@ def rule_answer(field: dict, who: dict, ans: dict, job_locations: list[str]):
         return ("pick", [r"^No,? I (do not|don.?t)", r"^No\b"], None)
     if has(r"how did you (hear|find|learn)|where did you hear|source of (application|referral)|referral source"):
         return ("pick", SOURCE_PATTERNS, None) if kind != "text" else ("text", "LinkedIn")
+    if has(r"thesis|(report|paper) for your (university|school)|internship for (academic )?credit|course credit"):
+        return ("pick", [r"^No\b"], None) if kind != "text" else ("text", "No")
     if has(r"relocat"):
         return ("pick", [r"^Yes"], None) if kind != "text" else ("text", "Yes")
     if has(r"desired (salary|pay|compensation|rate)|salary (expectation|requirement)|expected (salary|pay|compensation)|compensation expectation"
@@ -785,8 +792,8 @@ def _fill_fields(page, fields, hosts, pick: dict, cfg: dict, files: dict, ctx: d
             G.close_select(page)
         if rule is None:
             unknown.append(f)
-        elif rule[0] == "pick" and not rule[2]:
-            choice = first_match(f["options"], rule[1])
+        elif rule[0] == "pick" and (not rule[2] or f["kind"] == "native_select"):   # plain <select>: pick from its own list
+            choice = first_match(f.get("options") or [], rule[1])
             if choice is None:
                 unknown.append(f)
             else:

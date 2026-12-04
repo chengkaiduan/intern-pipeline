@@ -59,17 +59,46 @@ INVENTORY_JS = r"""() => {
     }
     return '';
   };
+  // a named radio/checkbox group: the largest block around it that holds no other form control, so
+  // a wrapper fieldset around several questions is not mistaken for this group's question
+  const groupBox = e => {
+    if (!e.name) return null;
+    const sel = 'input[name="' + CSS.escape(e.name) + '"]';
+    const total = root.querySelectorAll(sel).length;
+    let c = e.parentElement, best = null;
+    while (c && c !== root) {
+      if (c.querySelectorAll(sel).length >= total) {
+        const others = [...c.querySelectorAll('input, select, textarea, button[aria-haspopup=listbox]')]
+          .filter(x => x.name !== e.name && x.type !== 'hidden');
+        if (others.length) break;
+        best = c;
+      }
+      c = c.parentElement;
+    }
+    return best;
+  };
+  const groupHeading = (c, e) => {
+    const optionLabel = l => l.control && l.control.name === e.name || l.querySelector('input[name="' + CSS.escape(e.name) + '"]');
+    for (const h of c.querySelectorAll('legend, label, [class*=label i], [class*=title i], [class*=question i], h3, h4, p')) {
+      if (h.tagName === 'LABEL' && optionLabel(h)) continue;
+      if (h.querySelector('input')) continue;
+      const t = clean(h.innerText);
+      if (t && !/^required$/i.test(t)) return t;
+    }
+    return '';
+  };
   const out = [];
   const groups = new Map();
   for (const e of root.querySelectorAll('input, textarea, select, button[aria-haspopup=listbox], button[aria-pressed], button[class*=_option_]')) {
     if (skip(e)) continue;
-    const c = box(e);
+    const gb = (e.type === 'radio' || e.type === 'checkbox') ? groupBox(e) : null;
+    const c = gb || box(e);
     if (e.type === 'radio' || e.type === 'checkbox' || e.tagName === 'BUTTON' && e.getAttribute('aria-haspopup') !== 'listbox') {
       const gkey = (e.type === 'radio' && e.name) ? 'n:' + e.name + '|' + (c ? ref(c) : '') : 'c:' + (c ? ref(c) : ref(e));
       let g = groups.get(gkey);
       const optLabel = clean(e.tagName === 'BUTTON' ? e.innerText : own(e) || e.value);
       if (!g) {
-        const q = clean(heading(c));
+        const q = clean(gb ? (groupHeading(gb, e) || heading(box(e))) : heading(c));
         g = {key: ref(c || e), kind: 'choices', multi: e.type === 'checkbox', required: false, context: section(e),
              label: q && q !== optLabel ? q : '', options: [], ids: [], buttons: e.tagName === 'BUTTON'};
         groups.set(gkey, g); out.push(g);
@@ -277,4 +306,4 @@ def page_errors(page) -> str:
         texts = page.locator("[role=alert], [class*=error i]:visible, [data-automation-id*=error i]").all_inner_texts()
     except Exception:  # noqa: BLE001
         return ""
-    return "; ".join(t.strip()[:80] for t in texts if t.strip())[:300]
+    return "; ".join((t or "").strip()[:80] for t in texts if (t or "").strip())[:300]

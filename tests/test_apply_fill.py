@@ -230,3 +230,16 @@ def test_salary_question_wordings():
               "What hourly rate do you expect?", "Expected pay"):
         assert af.rule_answer({"label": q, "kind": "textarea", "required": False, "key": "k"}, WHO, ANS, []) == ("skip",), q
     assert rule("What type and/or amount of incentive compensation do you expect to earn in the role you are applying for?", "textarea") is None
+
+
+def test_file_buttons_by_wording_or_section():
+    f = {"kind": "file", "required": True, "key": "k"}
+    assert af.rule_answer({**f, "label": "Select File", "context": "Resume"}, WHO, ANS, []) == ("file", "resume")
+    assert af.rule_answer({**f, "label": "Select File", "context": "Cover Letter"}, WHO, ANS, []) == ("file", "cover")
+    assert af.rule_answer({**f, "label": "Choose file"}, WHO, ANS, []) == ("file", "resume")
+
+
+def test_thesis_question():
+    r = af.rule_answer({"label": "Do you need to write a thesis or report for your university as part of your internship?",
+                        "kind": "choices", "required": True, "key": "k", "options": ["Yes", "No"]}, WHO, ANS, [])
+    assert af.first_match(["Yes", "No"], r[1]) == "No"
