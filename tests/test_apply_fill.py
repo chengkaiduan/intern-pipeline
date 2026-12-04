@@ -175,3 +175,18 @@ def test_email_lines_for_every_status():
                                                 "blank": [{"label": "Salary", "required": True}]}})
     assert "partly filled" in line and "Salary" in line and "Not submitted" in line
     assert "posting is closed" in eb.application_line({"application": {"status": "blocked", "reason": "posting is closed"}})
+
+
+def test_salary_follows_career_office_advice():
+    f = lambda req, kind="text": {"label": "What is your desired salary?", "kind": kind, "required": req, "key": "k"}
+    a = {**ANS, "desired_pay": "Negotiable", "posted_pay": ""}
+    assert af.rule_answer(f(False), WHO, a, []) == ("skip",)
+    assert af.rule_answer(f(True), WHO, a, []) == ("text", "Negotiable")
+    assert af.rule_answer(f(True, "number"), WHO, a, []) is None            # no made-up numbers
+    jd = "Compensation: The hourly range for this role is $42.00 - $55.00 per hour, plus housing."
+    a["posted_pay"] = af.posted_pay(jd)
+    assert a["posted_pay"] == "$42.00-$55.00/hr"
+    assert af.rule_answer(f(True), WHO, a, [])[1].startswith("$42.00-$55.00/hr")
+    assert af.rule_answer(f(True, "number"), WHO, a, []) == ("text", "42.00")
+    assert af.posted_pay("Salary $120,000 - $150,000 per year") == ""
+    assert af.posted_pay("Pay: $30 ~ $36/hour") == "$30-$36/hr" and af.posted_pay("is $25.00 per hour.") == "$25.00/hr"

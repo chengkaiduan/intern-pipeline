@@ -361,6 +361,20 @@ def home(ans: dict, job_locations: list[str]) -> str:
     return ans.get("location_southeast") if near_atlanta and ans.get("location_southeast") else ans["location"]
 
 
+_HR = r"\s*(?:/\s?(?:hr|hour)|per hour|an hour|hourly)"
+PAY_RANGE_RE = re.compile(r"\$\s?(\d{2,3}(?:\.\d{1,2})?)(?:" + _HR + r")?\s*(?:-|–|—|~|to)\s*\$?\s?(\d{2,3}(?:\.\d{1,2})?)" + _HR, re.I)
+PAY_ONE_RE = re.compile(r"\$\s?(\d{2,3}(?:\.\d{1,2})?)" + _HR, re.I)
+
+
+def posted_pay(jd: str) -> str:
+    """The posting's own hourly pay, e.g. '$40-$52/hr' or '$25.00/hr', or '' when the JD gives none."""
+    m = PAY_RANGE_RE.search(jd or "")
+    if m and 10 <= float(m.group(1)) <= float(m.group(2)) <= 200:
+        return f"${m.group(1)}-${m.group(2)}/hr"
+    m = PAY_ONE_RE.search(jd or "")
+    return f"${m.group(1)}/hr" if m and 10 <= float(m.group(1)) <= 200 else ""
+
+
 def rule_answer(field: dict, who: dict, ans: dict, job_locations: list[str]):
     """Fixed answers for standard questions. Returns
     ("text", value) | ("pick", [option regexes], text to type first or None) | ("skip",) | None (unknown)."""
@@ -479,7 +493,18 @@ def rule_answer(field: dict, who: dict, ans: dict, job_locations: list[str]):
     if has(r"relocat"):
         return ("pick", [r"^Yes"], None) if kind != "text" else ("text", "Yes")
     if has(r"desired (salary|pay|compensation|rate)|salary (expectation|requirement)|expected (salary|pay|compensation)|compensation expectation"):
-        return ("text", ans["desired_pay"]) if ans.get("desired_pay") and kind in ("text", "textarea") else None
+        # Common career-office advice: leave optional salary fields blank; when required, quote the
+        # employer's own posted range if there is one; never type placeholder numbers like 000/999.
+        if not field["required"]:
+            return ("skip",)
+        posted = ans.get("posted_pay")
+        if kind in ("text", "textarea"):
+            if posted:
+                return ("text", f"{posted}, as posted for this role; open to discussing")
+            return ("text", ans["desired_pay"]) if ans.get("desired_pay") else None
+        if kind == "number" and posted:
+            return ("text", re.sub(r"[^\d.]", "", posted.split("-")[0].split("–")[0]))
+        return None
     if has(r"\bgpa\b|grade point"):
         return ("text", ans["gpa"]) if field["required"] and kind in ("text", "textarea") else ("skip",) if not field["required"] else None
     return None
@@ -612,7 +637,7 @@ def require_host(page, hosts) -> None:
 
 
 def fill_form(page, kind: str, pick: dict, cfg: dict, files: dict, ctx: dict) -> dict:
-    who, ans = ctx["who"], cfg["application_answers"]
+    who, ans = ctx["who"], {**cfg["application_answers"], "posted_pay": posted_pay(ctx.get("jd", ""))}
     require_site(page, kind)
     fields = page.evaluate(SITES[kind]["inventory"])
     if not any(re.search(r"\bname\b", f["label"], re.I) for f in fields):
@@ -732,7 +757,7 @@ def fill_generic_page(page, hosts, pick: dict, cfg: dict, files: dict, ctx: dict
 
 def _fill_fields(page, fields, hosts, pick: dict, cfg: dict, files: dict, ctx: dict, used_files: set,
                  ask: bool = True, skip_labels: set = frozenset()) -> dict:
-    who, ans = ctx["who"], cfg["application_answers"]
+    who, ans = ctx["who"], {**cfg["application_answers"], "posted_pay": posted_pay(ctx.get("jd", ""))}
     fields = [f for f in fields if f["label"] not in skip_labels]
     plan, unknown = {}, []
     for f in fields:
