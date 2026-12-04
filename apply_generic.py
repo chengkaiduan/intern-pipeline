@@ -139,6 +139,9 @@ def visible_options(page, key: str) -> list[tuple[str, str]]:
 def open_select(page, key: str, typed: str | None = None) -> list[tuple[str, str]]:
     el = loc(page, key)
     el.scroll_into_view_if_needed(timeout=5000)
+    # another widget's list can stay on screen (Workday's phone-country list); only options that
+    # appear after this click belong to this field
+    stale = {t for t, _ in visible_options(page, key)}
     el.click()
     if typed:
         try:
@@ -147,11 +150,15 @@ def open_select(page, key: str, typed: str | None = None) -> list[tuple[str, str
             pass
         page.keyboard.type(typed, delay=30)
     opts = []
-    for _ in range(16 if typed else 6):          # typed searches: wait for results that contain the text
+    last = None
+    for _ in range(16 if typed else 12):         # wait until the list stops growing (lazy-loaded lists)
         page.wait_for_timeout(350)
         opts = visible_options(page, key)
-        if opts and (not typed or any(typed.lower() in t.lower() for t, _ in opts)):
+        fresh = [o for o in opts if o[0] not in stale]
+        names = [t for t, _ in opts]
+        if fresh and names == last and (not typed or any(typed.lower() in t.lower() for t in names)):
             break
+        last = names
     if typed and not any(typed.lower() in t.lower() for t, _ in opts):   # Workday-style boxes search on Enter
         page.keyboard.press("Enter")
         for _ in range(12):
@@ -162,7 +169,8 @@ def open_select(page, key: str, typed: str | None = None) -> list[tuple[str, str
     if typed:
         page.wait_for_timeout(600)
         opts = visible_options(page, key) or opts
-    return opts
+    fresh = [o for o in opts if o[0] not in stale]
+    return fresh or opts
 
 
 def close_select(page):

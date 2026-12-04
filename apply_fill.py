@@ -380,6 +380,8 @@ def rule_answer(field: dict, who: dict, ans: dict, job_locations: list[str]):
     ("text", value) | ("pick", [option regexes], text to type first or None) | ("skip",) | None (unknown)."""
     label, kind = field["label"], field["kind"]
     L = label.lower()
+    if not label and kind == "choices":          # unlabelled box group: its section heading is the question
+        L = (field.get("context") or "").lower()
     city = home(ans, job_locations)
 
     def has(pat):
@@ -404,6 +406,8 @@ def rule_answer(field: dict, who: dict, ans: dict, job_locations: list[str]):
         return ("pick", [r"^Mobile", r"^Cell"], None)
     if has(r"country (phone )?code|phone country|dialing code"):
         return ("pick", [r"^United States( of America)? ?\(\+1\)", r"^United States", r"\+1\b"], "United States")
+    if re.fullmatch(r"month|day|year", L) and re.search(r"^date$|date signed|today", (field.get("context") or "").lower()):
+        return ("text", time.strftime({"month": "%m", "day": "%d", "year": "%Y"}[L]))   # split date on a form being signed today
     if has(r"^(today'?s )?date$|^date signed|today'?s date"):
         return ("text", time.strftime("%m/%d/%Y")) if field.get("input_type") != "date" else ("text", time.strftime("%Y-%m-%d"))
     if has(r"^state\b|state/province|^province|^region\b|state of residence"):
@@ -486,13 +490,16 @@ def rule_answer(field: dict, who: dict, ans: dict, job_locations: list[str]):
     if has(r"veteran"):
         return ("pick", [r"^(No,? )?I am not a (protected )?veteran\.?$", r"^(No,? )?I am not a (protected )?veteran(?!.*\b(but|spouse|however)\b)",
                          r"^No\.?$", r"not a (protected )?veteran(?!.*\b(but|spouse|however)\b)"], None)
-    if has(r"disabilit"):
+    if has(r"disabilit") or (not label and kind == "choices" and
+                             any(re.match(r"^(yes|no),? I (have|do not have|don.?t have) a disabilit", o, re.I) for o in field.get("options") or [])):
         return ("pick", [r"^No,? I (do not|don.?t)", r"^No\b"], None)
     if has(r"how did you (hear|find|learn)|where did you hear|source of (application|referral)|referral source"):
         return ("pick", SOURCE_PATTERNS, None) if kind != "text" else ("text", "LinkedIn")
     if has(r"relocat"):
         return ("pick", [r"^Yes"], None) if kind != "text" else ("text", "Yes")
-    if has(r"desired (salary|pay|compensation|rate)|salary (expectation|requirement)|expected (salary|pay|compensation)|compensation expectation"):
+    if has(r"desired (salary|pay|compensation|rate)|salary (expectation|requirement)|expected (salary|pay|compensation)|compensation expectation"
+           r"|(salary|pay|hourly rate|compensation)\b.{0,40}\bexpect|expect.{0,25}\b(salary|pay|hourly rate)") \
+            and not has(r"incentive|bonus|equity|commission|stock"):
         # Common career-office advice: leave optional salary fields blank; when required, quote the
         # employer's own posted range if there is one; never type placeholder numbers like 000/999.
         if not field["required"]:
@@ -970,6 +977,11 @@ def fill_flow(page, hosts, pick: dict, cfg: dict, files: dict, ctx: dict, deadli
         page.locator(nxt).first.click()
         settle(page)
         guard_focus()
+        if page_signature(page) == before and G.next_button(page):   # e.g. an upload still finishing: one more try
+            page.wait_for_timeout(5000)
+            require_host(page, hosts)
+            page.locator(G.next_button(page)).first.click()
+            settle(page)
         if page_signature(page) == before:
             stopped = f"the site did not move past page {n}: {G.page_errors(page) or 'no error shown'}"
             break

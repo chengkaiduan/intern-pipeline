@@ -190,3 +190,43 @@ def test_salary_follows_career_office_advice():
     assert af.rule_answer(f(True, "number"), WHO, a, []) == ("text", "42.00")
     assert af.posted_pay("Salary $120,000 - $150,000 per year") == ""
     assert af.posted_pay("Pay: $30 ~ $36/hour") == "$30-$36/hr" and af.posted_pay("is $25.00 per hour.") == "$25.00/hr"
+
+
+def test_workday_activation_link_must_stay_on_the_tenant():
+    import form_check as fc
+    h = "acme.wd1.myworkdayjobs.com"
+    assert fc.activation_link_ok(f"https://{h}/Site/activate/tok123/?redirect=%2FSite%2Fjob", h)
+    for bad in (f"https://{h}.evil.io/Site/activate/t", f"http://{h}/Site/activate/t", f"https://{h}/Site/login",
+                f"https://user@{h}/Site/activate/t", "https://other.wd1.myworkdayjobs.com/Site/activate/t",
+                "https://evil.com/activate/t"):
+        assert not fc.activation_link_ok(bad, h), bad
+    assert not fc.activation_link_ok("https://example.com/activate/t", "example.com")   # not a Workday host
+
+
+def test_self_identification_page():
+    import time as _t
+    d = {"kind": "text", "required": True, "key": "k", "context": "Date"}
+    assert af.rule_answer({**d, "label": "Month"}, WHO, ANS, []) == ("text", _t.strftime("%m"))
+    assert af.rule_answer({**d, "label": "Year"}, WHO, ANS, []) == ("text", _t.strftime("%Y"))
+    assert af.rule_answer({**d, "label": "Year", "context": "Education"}, WHO, ANS, []) != ("text", _t.strftime("%Y"))
+    opts = ["Yes, I have a disability, or have had one in the past", "No, I do not have a disability and have not had one in the past",
+            "I do not want to answer"]
+    r = af.rule_answer({"label": "", "kind": "choices", "required": True, "key": "k", "options": opts,
+                        "context": "Please check one of the boxes below:"}, WHO, ANS, [])
+    assert af.first_match(opts, r[1]) == opts[1]
+
+
+def test_unlabelled_race_group_is_answered_asian():
+    opts = ["American Indian or Alaska Native (Not Hispanic or Latino) (United States of America)",
+            "Asian (Not Hispanic or Latino) (United States of America)", "Hispanic or Latino (United States of America)",
+            "White (Not Hispanic or Latino) (United States of America)"]
+    r = af.rule_answer({"label": "", "kind": "choices", "multi": True, "required": True, "key": "k", "options": opts,
+                        "context": "Please select the ethnicity which most accurately describes how you identify yourself."}, WHO, ANS, [])
+    assert af.first_match(opts, r[1]) == opts[1]
+
+
+def test_salary_question_wordings():
+    for q in ("What salary (or hourly rate) do you expect in the role?", "What are your salary expectations?",
+              "What hourly rate do you expect?", "Expected pay"):
+        assert af.rule_answer({"label": q, "kind": "textarea", "required": False, "key": "k"}, WHO, ANS, []) == ("skip",), q
+    assert rule("What type and/or amount of incentive compensation do you expect to earn in the role you are applying for?", "textarea") is None

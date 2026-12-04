@@ -65,4 +65,4 @@ def test_sticker_link_beats_url_read_from_image():
     extracted = [{"file": "777.jpg", "company": "Acme", "title": "Intern", "url": "acme.com"},
                  {"file": "778.jpg", "company": "Beta", "title": "Intern", "url": "beta.io/jobs"}]
     c = z.to_candidates(stories, extracted, "zero2sudo")
-    assert c[0]["url"] == "http://jobs.acme.com/apply/9" and c[1]["url"] == "https://beta.io/jobs"
+    assert c[0]["url"] == "https://jobs.acme.com/apply/9" and c[1]["url"] == "https://beta.io/jobs"

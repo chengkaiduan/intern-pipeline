@@ -171,15 +171,27 @@ Images:
 """
 
 
-def extract_with_model(images: list[Path]) -> list[dict]:
-    prompt = EXTRACT_PROMPT + "\n".join(str(p) for p in images) + \
-        "\n\nRead each file with the Read tool, then answer with the JSON array only."
+def _extract_one(image: Path) -> list[dict]:
+    prompt = EXTRACT_PROMPT + str(image) + "\n\nRead the file with the Read tool, then answer with the JSON array only."
     res = subprocess.run(["claude", "-p", "--dangerously-skip-permissions", "--output-format", "text"],
-                         input=prompt, capture_output=True, text=True, timeout=600)
+                         input=prompt, capture_output=True, text=True, timeout=300)
     m = re.search(r"\[.*\]", res.stdout, re.S)
     if not m:
-        raise IGError("model returned no JSON array")
-    return json.loads(m.group(0))
+        print(f"zero2sudo: no JSON for {image.name}: {res.stdout[:120]!r} {res.stderr[:120]!r}", file=sys.stderr)
+        return []
+    # one image per call, so every job read belongs to this file whatever name the model wrote
+    return [{**e, "file": image.name} for e in json.loads(m.group(0)) if isinstance(e, dict)]
+
+
+def extract_with_model(images: list[Path]) -> list[dict]:
+    """Read story images one per model call. A single call over many images mixed up which job came
+    from which file (12-04: every job was attached to the next story's link)."""
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(_extract_one, images))
+    if images and not any(results) and all(r == [] for r in results):
+        print("zero2sudo: model read no jobs from any image", file=sys.stderr)
+    return [e for r in results for e in r]
 
 
 def to_candidates(stories: list[dict], extracted: list[dict], username: str) -> list[dict]:
@@ -200,6 +212,7 @@ def to_candidates(stories: list[dict], extracted: list[dict], username: str) -> 
             url = (links[j] if j < len(links) else "") or e.get("url") or (links[0] if links else story_url)
             if not re.match(r"https?://", url):
                 url = "https://" + url.lstrip("/")
+            url = re.sub(r"^http://", "https://", url)      # stickers often carry http:// links to https-only sites
             company = e.get("company") or urllib.parse.urlparse(url).netloc.replace("www.", "").split(".")[0].title()
             title = e.get("title") or "Internship (see story)"
             slug = re.sub(r"[^a-z0-9]+", "-", f"{company} {title}".lower()).strip("-")[:70] + f"-ig{s['pk'][-6:]}"
