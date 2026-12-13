@@ -146,6 +146,14 @@ REQUIRED_HEADER = re.compile(
 )
 REQUIRED_MODAL = re.compile(r"\b(must|required|require|proficien|expert|strong)\b", re.I)
 PREFERRED_MODAL = re.compile(r"\b(preferred|ideally|nice to have|bonus|familiar|exposure)\b", re.I)
+# Headers that open the main body of the posting. They reset the bucket, or a "Preferred
+# qualifications" section early in a description would leave every later requirement -- the
+# responsibilities the role is actually about -- weighted as a nice-to-have.
+RESPONSIBILITIES_HEADER = re.compile(
+    r"\b(responsibilit(?:y|ies)|what you'?ll do|what you will do|day[- ]to[- ]day|duties|"
+    r"about the role|in this role|your impact|the role)\b",
+    re.I,
+)
 
 YOE = re.compile(r"(\d+)\+?\s*(?:-\s*\d+\s*)?(?:years?|yrs?)\b", re.I)
 
@@ -348,7 +356,7 @@ def analyze_jd(text: str) -> JobSpec:
         header_like = len(line) < 80 and not line.endswith(".")
         if header_like and PREFERRED_HEADER.search(line):
             bucket = "preferred"
-        elif header_like and REQUIRED_HEADER.search(line):
+        elif header_like and (REQUIRED_HEADER.search(line) or RESPONSIBILITIES_HEADER.search(line)):
             bucket = "required"
 
         line_bucket = bucket
