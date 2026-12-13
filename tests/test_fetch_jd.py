@@ -108,6 +108,26 @@ def test_citizenship_only():
     assert not fj.citizenship_only("CLEARANCE REQUIRED FOR START: No")
 
 
+def test_citizenship_only_ignores_requirements_stated_to_deny_them():
+    # Each of these was dropped from the night's list: the clearance branch matched inside the
+    # negation and the posting never reached the ranker.
+    for text in ("No security clearance required for this Internship.",
+                 "No security clearance is required to start.",
+                 "You do not need an active security clearance.",
+                 "Candidates without a security clearance are welcome.",
+                 "This role does not require a security clearance.",
+                 "US citizenship is not required; we sponsor visas."):
+        assert not fj.citizenship_only(text), text
+
+
+def test_citizenship_only_keeps_a_requirement_after_a_negated_sentence():
+    assert fj.citizenship_only("No prior experience required. Active Secret security clearance required.")
+    assert fj.citizenship_only("We cannot sponsor visas; U.S. citizenship is required.")
+    assert fj.citizenship_only("No sponsorship available. Must be a U.S. citizen.")
+    assert fj.citizenship_only("This is a 10 week program.\nNo relocation support.\n"
+                               "Candidates must be U.S. citizens.")
+
+
 def test_html_to_text_lists_and_entities():
     t = fj.html_to_text("<p>Hi&nbsp;there &amp; you</p><ul><li>One</li><li>Two</li></ul>")
     assert "Hi there & you" in t
