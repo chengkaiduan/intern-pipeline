@@ -41,6 +41,22 @@ CITIZEN = re.compile(
 )
 
 
+# A requirement can be stated in order to deny it: "No security clearance required" matched the
+# clearance branch and the posting was dropped as citizenship-only, which is the one failure this
+# pipeline must not make.
+NEGATION = re.compile(r"\b(no|not|never|without|cannot|can'?t|don'?t|doesn'?t|won'?t|isn'?t|aren'?t)\b", re.I)
+CLAUSE_BREAK = re.compile(r"[.;!?\n]")
+
+
+def _cleared_by_negation(text: str, match) -> bool:
+    """True when the matched requirement sits in a clause that negates it.
+
+    Only the clause before the match is read, so "no sponsorship available. U.S. citizenship is
+    required." keeps its requirement, and a bare "No." answer earlier in the text cannot clear it.
+    """
+    return bool(NEGATION.search(CLAUSE_BREAK.split(text[:match.start()])[-1]))
+
+
 class FetchError(Exception):
     pass
 
@@ -114,7 +130,9 @@ def looks_like_jd(text: str) -> bool:
 
 
 def citizenship_only(text: str) -> bool:
-    return CITIZEN.search(text or "") is not None
+    """True when the posting genuinely restricts itself to citizens / cleared candidates."""
+    t = text or ""
+    return any(not _cleared_by_negation(t, m) for m in CITIZEN.finditer(t))
 
 
 # ---------------------------------------------------------------- parsers

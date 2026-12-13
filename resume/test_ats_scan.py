@@ -63,6 +63,31 @@ class TestJDAnalysis(unittest.TestCase):
         self.assertIn("docker", spec.required)
         self.assertEqual(spec.preferred, set())
 
+    def test_responsibilities_after_a_preferred_section_are_required(self):
+        # A "Preferred qualifications" block early in a description used to make every later
+        # requirement a nice-to-have, so the terms the role is actually about were weighted 1
+        # instead of 3 and landed in the wrong score bucket.
+        jd = ("Software Engineer Intern\n\n"
+              "Preferred qualifications\n- Experience with React\n- Familiarity with GraphQL\n\n"
+              "Responsibilities\n- Build services in Python and Go\n- Run them on Kubernetes\n")
+        spec = ats.analyze_jd(jd)
+        for term in ("python", "go", "kubernetes"):
+            self.assertIn(term, spec.required, term)
+        self.assertIn("react", spec.preferred)
+        self.assertNotIn("react", spec.required)
+
+    def test_preferred_section_after_responsibilities_still_wins(self):
+        spec = ats.analyze_jd("Responsibilities\n- Python\n\nPreferred qualifications\n- Kubernetes\n")
+        self.assertIn("python", spec.required)
+        self.assertIn("kubernetes", spec.preferred)
+        self.assertNotIn("kubernetes", spec.required)
+
+    def test_other_body_headers_also_reset_the_bucket(self):
+        for header in ("What you'll do", "Day to day", "About the role", "Duties"):
+            spec = ats.analyze_jd(f"Preferred\n- React\n\n{header}\n- Python\n")
+            self.assertIn("python", spec.required, header)
+            self.assertIn("react", spec.preferred, header)
+
 
 class TestFalsePositives(unittest.TestCase):
     """Words that look like skills but aren't, drawn from real postings."""
