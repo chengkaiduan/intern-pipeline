@@ -23,14 +23,40 @@ US_STATES = {
     "NC", "ND", "OH", "OK", "OR", "PA", "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV",
     "WI", "WY", "DC",
 }
+# Spelled-out states: the feed often lists "California" or "North Carolina" with no city at all,
+# and a two-letter test alone dropped every one of those.
+US_STATE_NAMES = {
+    "alabama", "alaska", "arizona", "arkansas", "california", "colorado", "connecticut", "delaware",
+    "florida", "georgia", "hawaii", "idaho", "illinois", "indiana", "iowa", "kansas", "kentucky",
+    "louisiana", "maine", "maryland", "massachusetts", "michigan", "minnesota", "mississippi",
+    "missouri", "montana", "nebraska", "nevada", "new hampshire", "new jersey", "new mexico",
+    "new york", "north carolina", "north dakota", "ohio", "oklahoma", "oregon", "pennsylvania",
+    "rhode island", "south carolina", "south dakota", "tennessee", "texas", "utah", "vermont",
+    "virginia", "washington", "west virginia", "wisconsin", "wyoming", "district of columbia",
+}
 # Simplify's shorthand for common hubs, plus spelled-out forms that carry no state.
 US_CITY_WORDS = {
-    "nyc", "sf", "san francisco", "new york", "seattle", "austin", "boston", "chicago", "los angeles",
-    "la", "bay area", "silicon valley", "washington", "denver", "atlanta", "dallas", "houston", "miami",
-    "philadelphia", "phoenix", "san diego", "san jose", "portland", "pittsburgh", "minneapolis",
-    "detroit", "raleigh", "durham", "nashville", "salt lake city", "las vegas", "united states", "usa",
-    "u.s.", "us",
+    "nyc", "sf", "south sf", "san francisco", "new york", "seattle", "austin", "boston", "chicago",
+    "los angeles", "la", "bay area", "silicon valley", "washington", "denver", "atlanta", "dallas",
+    "houston", "miami", "philadelphia", "phoenix", "san diego", "san jose", "portland", "pittsburgh",
+    "minneapolis", "detroit", "raleigh", "durham", "nashville", "salt lake city", "las vegas",
+    "united states", "usa", "u.s.", "us",
 }
+# A whole comma-separated part that names a country settles the question by itself, before any
+# city name is read: "Vancouver, WA" is Washington, "Vancouver, BC, Canada" is not.
+FOREIGN_COUNTRIES = {
+    "uk", "united kingdom", "great britain", "england", "scotland", "wales", "ireland", "canada",
+    "india", "singapore", "australia", "germany", "france", "netherlands", "israel", "japan",
+    "china", "taiwan", "korea", "south korea", "mexico", "brazil", "poland", "spain", "switzerland",
+    "sweden", "denmark", "united arab emirates", "uae", "nigeria", "kenya", "south africa",
+    "new zealand", "philippines", "vietnam", "thailand", "indonesia", "malaysia", "argentina",
+    "chile", "colombia", "portugal", "italy", "austria", "belgium", "czech republic", "czechia",
+    "hungary", "romania", "finland", "norway", "estonia", "latvia", "lithuania", "ukraine",
+    "turkey", "greece", "iceland", "luxembourg", "slovakia", "slovenia", "croatia", "bulgaria",
+    "serbia", "cyprus", "malta", "bermuda", "cayman islands", "puerto rico",
+}
+# Foreign city and country words. Only consulted once no part of the string names a US state:
+# "Vienna, VA" is a US town, "Vienna, Austria" is not.
 NON_US_MARKERS = re.compile(
     r"\b(uk|united kingdom|london|canada|toronto|vancouver|montreal|ontario|india|bangalore|bengaluru|"
     r"hyderabad|singapore|australia|sydney|germany|berlin|munich|france|paris|ireland|dublin|"
@@ -50,20 +76,50 @@ def load_config(path="config.yaml") -> dict:
     return cfg
 
 
+ZIP = re.compile(r"\b[A-Z]{2}\b\s*\d{5}")
+
+
+def _state_in(part: str) -> bool:
+    """Is this comma-separated part a US state, with or without a trailing zip?"""
+    t = part.strip().rstrip(".").strip()
+    if not t:
+        return False
+    if t.upper() in US_STATES:
+        return True
+    m = re.match(r"^([A-Za-z]{2})\s+\d{5}(?:-\d{4})?$", t)
+    if m and m.group(1).upper() in US_STATES:
+        return True
+    return re.sub(r"\s+\d{5}(?:-\d{4})?$", "", t.lower()) in US_STATE_NAMES
+
+
 def _is_us(loc: str) -> bool:
-    s = loc.strip()
-    if not s or NON_US_MARKERS.search(s):
+    """Is this one location string inside the US?
+
+    Read the comma-separated parts in order of authority: an explicit country part ("Canada",
+    "UK") decides first, then a US state part (code, full name, or either with a zip), and only
+    then a foreign city word. Reading the whole string for foreign words once dropped "Vienna,
+    VA", "Vancouver, WA", "Dublin, OH", "Berlin, CT", "Warsaw, IN" and "Ontario, CA" -- all US
+    postings -- while a bare "California" or "Texas" was never a US match at all.
+    """
+    s = (loc or "").strip()
+    if not s:
+        return False
+    parts = [p.strip() for p in s.split(",") if p.strip()]
+    # A state part outranks a country word, because several foreign names double as US towns
+    # ("Malta, NY", "Mexico, MO", "Vienna, VA"); a location that names both reads as US.
+    if any(_state_in(p) for p in parts):
+        return True
+    if any(p.lower().rstrip(".") in FOREIGN_COUNTRIES for p in parts):
+        return False
+    if NON_US_MARKERS.search(s):
         return False
     low = s.lower()
     if low in US_CITY_WORDS:
         return True
-    parts = [p.strip() for p in s.split(",")]
-    if any(p.upper() in US_STATES for p in parts):
-        return True
     if any(p.lower() in US_CITY_WORDS for p in parts):
         return True
     # "Palo Alto, CA 94301" or "New York City"
-    if re.search(r"\b[A-Z]{2}\b\s*\d{5}", s):
+    if ZIP.search(s):
         return True
     return any(w in low for w in ("new york", "san francisco", "los angeles", "united states"))
 

@@ -47,6 +47,33 @@ def test_us_in_person():
     assert not scan.is_us_in_person([])
 
 
+def test_us_town_sharing_a_foreign_city_name():
+    # Every one of these was dropped as foreign while the live feed listed them: the town name
+    # matched the foreign-city marker and the state code was never reached.
+    for loc in ("Vienna, VA", "Vancouver, WA", "Dublin, OH", "Berlin, CT", "Warsaw, IN",
+                "Ontario, CA", "Malta, NY", "Mexico, MO", "Paris, TX", "Milan, IL", "New Berlin, WI"):
+        assert scan.is_us_in_person([loc]), loc
+
+
+def test_us_location_listing_only_a_state():
+    # The feed lists many postings as "California" / "North Carolina" with no city at all.
+    for loc in ("California", "North Carolina", "Texas", "New Jersey", "District of Columbia"):
+        assert scan.is_us_in_person([loc]), loc
+
+
+def test_foreign_location_naming_a_us_like_city():
+    for loc in ("Vancouver, BC, Canada", "Toronto, ON, Canada", "Ontario, Canada",
+                "Vienna, Austria", "Munich, Germany", "Bengaluru, India", "Remote in Canada",
+                "London, UK", "Dublin, Ireland"):
+        assert not scan.is_us_in_person([loc]), loc
+
+
+def test_us_location_with_a_zip():
+    assert scan.is_us_in_person(["San Jose, CA 95110"])
+    assert scan.is_us_in_person(["Vienna, VA 22180"])
+    assert scan.is_us_in_person(["South SF"])
+
+
 def test_title_excluded():
     pat = CFG["title_exclude_regex"]
     assert scan.title_excluded("Machine Learning Engineer Intern - MS/PhD", pat)
@@ -87,6 +114,17 @@ def test_filter_listings_stages():
     assert counts["dropped_location"] == 2
     assert counts["dropped_title"] == 1
     assert counts["dropped_degrees"] == 1
+
+
+def test_filter_keeps_us_towns_and_state_only_locations():
+    rows = [
+        row(id="vienna000001", locations=["Vienna, VA"]),
+        row(id="stateonly002", locations=["California"]),
+        row(id="canada000003", locations=["Vancouver, BC, Canada"]),
+    ]
+    cands, counts = scan.filter_listings(rows, CFG, seen=set(), since_ts=NOW - 24 * 3600, now_ts=NOW)
+    assert [c["id"] for c in cands] == ["vienna000001", "stateonly002"]
+    assert counts["dropped_location"] == 1
 
 
 def test_since_ts_clamped_to_window_max():
